@@ -7,7 +7,8 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.gwm import gwmcan
 from opendbc.car.gwm.carstate import MK4_LANE_CHANGE_MIN_SPEED
-from opendbc.car.gwm.mk4_lat_latch import Mk4LatLatch
+from opendbc.car.gwm.mk4_lat_latch import MK4_LAT_ACTIVE_HAND_TORQUE, Mk4LatLatch
+from opendbc.car.gwm.mk4_rearm import Mk4EpsRearm
 from opendbc.car.gwm.values import CarControllerParams, CAR
 
 SteerControlType = structs.CarParams.SteerControlType
@@ -83,7 +84,9 @@ class CarController(CarControllerBase):
     self.is_mk4 = CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4
     self.VM = VehicleModel(CP)
     self.lat_latch = Mk4LatLatch()  # MK4: when the angle request is sent (see mk4_lat_latch.py)
-    self.lat_active_out = False     # lat_active actually sent last frame (the EPS-fault gate in interface.py reads it)
+    self.eps_rearm = Mk4EpsRearm()  # MK4: drops the request for a moment when the EPS stops following it (see mk4_rearm.py)
+    # lat_active after the latch, last frame: the EPS-fault gate in interface.py counts while it is on, through a re-arm too
+    self.lat_active_out = False
     self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO  # MK4 STEER_CMD authority byte (OEM entry ramp, see gwmcan)
     self.steer_cmd_active_last = False
     self.regen_brake = False       # MK4: hysteretic REGEN state latch (BRAKE_GAS_STATE only; see MK4_REGEN_*)
@@ -241,6 +244,13 @@ class CarController(CarControllerBase):
       self.angle_lpf = apply_angle
     return apply_angle
 
+  def rearm_eps(self, CC, CS, lat_active: bool) -> bool:
+    """lat_active, or False while the re-arm holds the request off."""
+    off_plan = abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) > CarControllerParams.MK4_ANGLE_ERROR_MAX_NOT_OBEYING
+    # CC.latActive is a few frames late on the brake and on a stalk UP
+    driver_active = abs(CS.out.steeringTorque) > MK4_LAT_ACTIVE_HAND_TORQUE or CS.out.brakePressed or bool(CS.prev_cancel)
+    return self.eps_rearm.update(CC.latActive, lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1, off_plan, driver_active)
+
   def update_steer_cfg(self, lat_active: bool, eps_obeying: bool) -> None:
     """OEM entry ramp of the authority byte: request at 0x81 until the EPS reports it obeys (A_RX = 1), then +4 per
     frame up to 0xE5 (gwmcan). The camera held 3F/81 for 4 frames waiting for A_RX (route 1d4--12). Once started the
@@ -347,6 +357,8 @@ class CarController(CarControllerBase):
     else:
       lat_active = CC.latActive and abs(CS.out.steeringTorque) < MAX_USER_TORQUE
     self.lat_active_out = lat_active
+    if self.is_mk4:
+      lat_active = self.rearm_eps(CC, CS, lat_active)
 
     # Increment counter so cancel is prioritized even without openpilot longitudinal
     if CC.cruiseControl.cancel:
