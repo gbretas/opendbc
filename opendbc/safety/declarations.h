@@ -32,6 +32,7 @@
 #define SAFETY_HYUNDAI_CANFD 28U
 #define SAFETY_RIVIAN 33U
 #define SAFETY_VOLKSWAGEN_MEB 34U
+#define SAFETY_GWM 39U  // release builds too: the H6 MK4 runs on it
 
 // Safety modes available only in debug builds
 #ifdef ALLOW_DEBUG
@@ -341,6 +342,13 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  // the brake / regen does not exit controls (generic_rx_checks); zeroed on mode change = stock behaviour
+  bool brake_keeps_controls;
+
+  bool gwm_long_blocked;
+  bool gwm_gear_stalk_down_prev;
+  bool gwm_gear_stalk_detent_prev;
 } SafetyState;
 
 typedef struct {
@@ -389,6 +397,10 @@ typedef struct {
 
   bool volkswagen_longitudinal;
   bool volkswagen_meb_alt_crc;
+
+  bool gwm_op_cruise;
+  bool gwm_angle_control;
+  bool gwm_longitudinal;
 } SafetySetup;
 
 typedef struct {
@@ -420,5 +432,6 @@ extern const safety_hooks volkswagen_pq_hooks;
 extern const safety_hooks psa_hooks;
 extern const safety_hooks byd_hooks;
 extern const safety_hooks mg_hooks;
+extern const safety_hooks gwm_hooks;
 
 #endif  // SAFETY_DECLARATIONS_H

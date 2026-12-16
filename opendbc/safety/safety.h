@@ -34,6 +34,7 @@
 #include "opendbc/safety/modes/psa.h"
 #include "opendbc/safety/modes/byd.h"
 #include "opendbc/safety/modes/hyundai_canfd.h"
+#include "opendbc/safety/modes/gwm.h"
 
 static bool GET_BIT(const CANPacket_t *msg, uint32_t b) {
   return ((msg->data[b / 8U] >> (b % 8U)) & 0x1U) != 0U;
@@ -316,9 +317,15 @@ static void disengage_on_press(bool pressed, bool *pressed_prev, bool while_held
 
 static void generic_rx_checks(void) {
   safety.gas_pressed_prev = safety.gas_pressed;
-  // brake and regen also exit controls while held and moving
-  disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
-  disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
+  // brake and regen also exit controls while held and moving, unless the mode keeps controls on the brake
+  // (GWM MK4 op-cruise: the brake ends longitudinal only, which gwm_tx_hook blocks)
+  if (safety.brake_keeps_controls) {
+    safety.brake_pressed_prev = safety.brake_pressed;
+    safety.regen_braking_prev = safety.regen_braking;
+  } else {
+    disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
+    disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
+  }
   disengage_on_press(safety.steering_disengage, &safety.steering_disengage_prev, false);
 }
 
@@ -355,6 +362,7 @@ static const safety_hook_config safety_hook_registry[] = {
   {SAFETY_RIVIAN, &rivian_hooks},
   {SAFETY_TESLA, &tesla_hooks},
   {SAFETY_HYUNDAI_CANFD, &hyundai_canfd_hooks},
+  {SAFETY_GWM, &gwm_hooks},  // outside ALLOW_DEBUG: the MK4 needs it on release panda builds
 #ifdef ALLOW_DEBUG
   {SAFETY_MG, &mg_hooks},
   {SAFETY_CHRYSLER_CUSW, &chrysler_cusw_hooks},

@@ -22,6 +22,7 @@ from opendbc.car.psa.psacan import psa_checksum
 from opendbc.car.rivian.riviancan import rivian_checksum
 from opendbc.car.ford.fordcan import FORD_CHECKSUM_FIELDS, ford_checksum
 from opendbc.car.mg.mgcan import mg_checksum
+from opendbc.car.gwm.gwmcan import GWM_RX_CRC, gwm_checksum, gwm_setup_signal
 
 
 class SignalType:
@@ -44,6 +45,7 @@ class SignalType:
   FORD_CHECKSUM = 16
   MG_CHECKSUM = 17
   HYUNDAI_CHECKSUM = 18
+  GWM_CHECKSUM = 19
 
 
 @dataclass
@@ -288,6 +290,11 @@ def get_checksum_state(dbc_name: str) -> ChecksumState | None:
                          checksum_fields=FORD_CHECKSUM_FIELDS)
   elif dbc_name == "mg":
     return ChecksumState(SignalType.MG_CHECKSUM, mg_checksum, mg_setup_signal, checksum_pattern=r"Chksm|^ChLKARespToqPVHSC2$")
+  elif dbc_name.startswith("gwm_haval_h6_"):
+    # the packer fills the CRCs and counters of the panda's RX-checked msgs; carstate does not validate them (ignore_*),
+    # as before this checksum state existed
+    return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, ignore_checksum=True, ignore_counter=True,
+                         checksum_pattern=r"^(CRC_X2D|CRC_X7F|B_CRC_X61|CRC2)$", checksum_fields={addr: () for addr in GWM_RX_CRC})
   elif dbc_name == "rivian_primary_actuator":
     return ChecksumState(SignalType.RIVIAN_CHECKSUM, rivian_checksum, rivian_setup_signal, checksum_pattern=r"_Checksum$")
   return None

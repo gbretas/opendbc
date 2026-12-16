@@ -426,3 +426,18 @@ def gwm_basic_chksum_for_0x12B(d: bytearray) -> int:
   counter = d[15] & 0xF
   steer_requested = d[15] >> 5 & 0x1
   return (28 - (steer_requested * 8) - counter - invert_direction) & 0x1F
+
+
+# The RX-checked messages' CRCs as the panda checks them (safety/modes/gwm.h gwm_compute_checksum):
+# address -> (first covered byte, xor_out); each CRC sits in the byte before the 7 bytes it covers.
+GWM_RX_CRC = {0xA1: (1, 0x2D), 0x13B: (1, 0x7F), 0x147: (9, 0x61), 0x60: (9, 0x95)}
+
+
+def gwm_checksum(address: int, sig, d: bytearray) -> int:
+  start, xor_out = GWM_RX_CRC[address]
+  return checksum(d[start:start + 7], xor_out)
+
+
+def gwm_setup_signal(sig, dbc_name: str, line_num: int) -> None:
+  if sig.name == "COUNTER":
+    sig.max_counter = 14  # stock GWM ECUs count 0-14 and never send 15 (see next_counter)
