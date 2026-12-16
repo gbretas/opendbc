@@ -525,6 +525,37 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
         self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
 
+  def test_gentle_down_while_moving_drops_acc(self):
+    # Terra review: with ACC on, a gentle DOWN released short of the detent is carstate's lkas button, on which
+    # selfdrived keeps steering and drops ACC; the panda follows, until the next detent
+    self._rx(self._speed_msg(10.))
+    self._detent()
+    self._stalk()
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))  # the detent gesture's own release keeps ACC
+    self._stalk(STALK_DOWN=1)
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))  # still pressed: nothing decided yet
+    self._stalk()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
+    self._detent()
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+
+  def test_gentle_down_keeps_acc_when_stopped_or_pulled_to_the_detent(self):
+    # no lkas from carstate: a gesture started at a stop, or one that went on to the detent
+    for speed, pull_through in ((0., False), (10., True)):
+      with self.subTest(speed=speed, pull_through=pull_through):
+        self._rx(self._speed_msg(10.))
+        self._detent()
+        self._stalk()
+        self._rx(self._speed_msg(speed))
+        self._stalk(STALK_DOWN=1)
+        if pull_through:
+          self._stalk(STALK_DOWN=1, STALK_FURTHER=1)
+        self._stalk()
+        self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+
   def test_active_long_blocked_while_mk4_gas(self):
     # MK4's pedal is GAS_PEDAL_USER (0xB5); 0x60 GAS_POSITION stays 0 on this car
     self._detent()

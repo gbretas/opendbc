@@ -31,7 +31,9 @@
 //                      steering only, so controls_allowed alone does not mean ACC was asked for). Starts blocked;
 //                      only a fresh FURTHER_DOWN detent with the brake up authorizes ACC, the one gesture openpilot
 //                      enables ACC on (carstate update_button_enable: setCruise only). Revoked by the brake (MADS
-//                      keeps steering), any stalk UP or 0xA1 cancel, and controls dropping (heartbeat, RX, relay).
+//                      keeps steering), any stalk UP or 0xA1 cancel, controls dropping (heartbeat, RX, relay), and
+//                      a gentle DOWN released without reaching the detent while moving: carstate's lkas button, on
+//                      which selfdrived drops ACC and keeps steering (mk4_stalk.update_mk4_down_gestures).
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 
@@ -197,6 +199,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     }
     if (stalk_down && !safety.gwm_gear_stalk_down_prev) {
       safety.acc_main_on = true;
+      // carstate's engage latch: a gesture counts only when it starts with the car moving (in D)
+      safety.gwm_gesture_moving = vehicle_speed_ms(safety.vehicle_speed.values[0]) > 0.5f;
+      safety.gwm_gesture_detent = false;
     }
     // Only a fresh FURTHER_DOWN detent with the brake up re-arms ACC, as in selfdrived: setCruise fires on the
     // rising edge (carstate) and H6Mads keeps a detent made with the brake held lat-only. STALK_FURTHER alone is
@@ -204,6 +209,13 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     bool stalk_detent = stalk_down && GET_BIT(msg, 12U);
     if (stalk_detent && !safety.gwm_gear_stalk_detent_prev && !safety.brake_pressed) {
       safety.gwm_long_blocked = false;
+    }
+    if (stalk_detent) {
+      safety.gwm_gesture_detent = true;
+    }
+    // a gentle DOWN released short of the detent: steering only (carstate's lkas), so no more ACC until a detent
+    if (!stalk_down && safety.gwm_gear_stalk_down_prev && safety.gwm_gesture_moving && !safety.gwm_gesture_detent) {
+      safety.gwm_long_blocked = true;
     }
     pcm_cruise_check(safety.acc_main_on);
     safety.gwm_gear_stalk_down_prev = stalk_down;
