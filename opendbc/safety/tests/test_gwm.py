@@ -10,7 +10,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
-from opendbc.safety.tests.common import CANPackerSafety, away_round
+from opendbc.safety.tests.common import away_round
 
 
 def round_angle_mk4(apply_angle, can_offset=0):
@@ -108,8 +108,9 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")
       if not param & long:
         self.safety.set_controls_allowed(True)
-        for addr, bus in ((0x143, 0), (0x2AB, 0), (0x254, 2)):
-          self.assertFalse(self._tx(common.make_msg(bus, addr, 8)), f"{param=} {addr=:#x}")
+        # each at its real length, so only the TX list can reject it (Neon review)
+        for addr, bus, length in ((0x143, 0, 64), (0x2AB, 0, 64), (0x254, 2, 8)):
+          self.assertFalse(self._tx(common.make_msg(bus, addr, length)), f"{param=} {addr=:#x}")
 
   def test_held_enable_does_not_re_engage(self):
     # MK3 arms on the rising edge of FURTHER_DOWN (bit 47) only: holding it after controls drop does not re-engage
@@ -186,23 +187,15 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     self.assertFalse(self._rx(msg))
 
 
-class TestGwmOpCruiseSafety(unittest.TestCase):
+class TestGwmOpCruiseSafety(common.SafetyTestBase):
   """MK4 owns its own cruise loop (pcmCruise=False): the panda arms controls on the gentle-or-further
   DOWN stalk gesture (msg 0xC7 GEAR_STALK bit STALK_DOWN), not the FURTHER_DOWN-only msg 161 bit47 that
   the MK3 path uses. Cancel (msg 161) still disarms; brake does not (MADS: keep lat). Uses the MK4 DBC + the OP_CRUISE flag."""
 
-  mk4 = "gwm_haval_h6_mk4_generated"
   TX_MSGS = None  # rx-only arm test; excludes this class from the cross-mode TX scan in common.py
-
-  def setUp(self):
-    self.packer = CANPackerSafety(self.mk4)
-    self.safety = libsafety_py.libsafety
-    self.safety.set_safety_hooks(CarParams.SafetyModel.gwm,
-                                 GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE)
-    self.safety.init_tests()
-
-  def _rx(self, msg):
-    return self.safety.safety_rx_hook(msg)
+  DBC = "gwm_haval_h6_mk4_generated"
+  SAFETY_MODEL = CarParams.SafetyModel.gwm
+  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE
 
   def _gear_stalk_msg(self, down):
     return self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1 if down else 0})
@@ -252,6 +245,17 @@ class TestGwmOpCruiseSafety(unittest.TestCase):
     # pcm_cruise_check runs on 0xA1 (STEER_AND_AP_STALK), not BRAKE2. Re-run that path.
     self._rx(self._stalk_msg(enable=0, cancel=0))
     self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_brake_while_moving_keeps_controls(self):
+    # stock exits controls on any brake while moving; MADS keeps steering, and brake_pressed_prev follows the real pedal
+    speed = {f"{pos}_WHEEL_SPEED": 30. for pos in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    self._rx(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, speed))
+    self.assertTrue(self.safety.get_vehicle_moving())
+    self._rx(self._gear_stalk_msg(True))
+    for pressed in (1, 1, 0, 1):
+      self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": pressed}))
+      self.assertEqual(bool(pressed), self.safety.get_brake_pressed_prev())
+      self.assertTrue(self.safety.get_controls_allowed())
 
   def test_light_up_tap_disarms(self):
     # route 1b9: a light UP sets only GEAR_STALK.STALK_UP (no 0xA1 cancel); openpilot turns off on it, so must the panda
@@ -490,8 +494,40 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertTrue(self.safety.get_controls_allowed())
     self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
 
+  def test_steering_only_engage_never_authorizes_acc(self):
+    # the gentle DOWN (setUp) arms steering only: the panda accepts no active ACC before a detent, whatever selfdrived
+    # sends (Astra review: an ACC authorization of its own, not controls_allowed)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
+    self._detent()
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+    self.assertTrue(self._tx(self._acc_cmd_msg(0, 10)))
+
+  def test_cancel_revokes_acc_until_the_next_detent(self):
+    # any way out (light UP, 0xA1 cancel, controls lost to heartbeat / RX / relay) revokes ACC: a re-arm with the gentle
+    # DOWN is steering only again
+    for cancel in ("light_up", "a1_cancel", "controls_lost"):
+      with self.subTest(cancel=cancel):
+        self._detent()
+        self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+        if cancel == "light_up":
+          self._stalk(STALK_UP=1)
+        elif cancel == "a1_cancel":
+          self._rx(self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1}))
+        else:
+          self.safety.set_controls_allowed(False)
+        self._stalk()
+        self._stalk(STALK_DOWN=1)
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
+        self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+        self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
+
   def test_active_long_blocked_while_mk4_gas(self):
     # MK4's pedal is GAS_PEDAL_USER (0xB5); 0x60 GAS_POSITION stays 0 on this car
+    self._detent()
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
     for _ in range(2):
       self._rx(self.packer.make_can_msg_safety("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 10}))
@@ -520,9 +556,20 @@ class TestGwmMk4TxSafety(common.SafetyTest):
   SAFETY_MODEL = CarParams.SafetyModel.gwm
   SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE | GwmSafetyFlags.ANGLE_CONTROL
 
-  # attr-only test from CarSafetyTest (this class skips the rest of that suite, which needs
-  # the per-platform message builders and flag-dependent cruise semantics)
+  # attr-only tests from CarSafetyTest (this class skips the rest of that suite, which needs
+  # the per-platform message builders and flag-dependent cruise semantics); the RX ones run on the 12-entry MK4 table
+  DBC = "gwm_haval_h6_mk4_generated"
+  RX_QUALITY_FLAGS = common.CarSafetyTest.RX_QUALITY_FLAGS
   test_relay_malfunction = common.CarSafetyTest.test_relay_malfunction
+  _rx_check_msg = common.CarSafetyTest._rx_check_msg
+  _rx_check_builders = common.CarSafetyTest._rx_check_builders
+  _rx_invalid = common.CarSafetyTest._rx_invalid
+  _raw_msg = common.CarSafetyTest._raw_msg
+  test_rx_checksum = common.CarSafetyTest.test_rx_checksum
+  test_rx_reads_only_signal_bits = common.CarSafetyTest.test_rx_reads_only_signal_bits
+  test_rx_counter = common.CarSafetyTest.test_rx_counter
+  test_rx_quality_flag = common.CarSafetyTest.test_rx_quality_flag
+  test_rx_lagging = common.CarSafetyTest.test_rx_lagging
 
   def _click(self, byte2=0x10, other=0, bus=2):
     dat = bytearray(8)

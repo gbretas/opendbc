@@ -43,7 +43,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       values = dict(values)
       for sig in self.packer.dbc.name_to_msg[name].sigs.values():
         if sig.type == SignalType.COUNTER:
-          values[sig.name] = self.counters[(name, bus)] % 16
+          values[sig.name] = self.counters[(name, bus)] % (sig.max_counter + 1)
       self.counters[(name, bus)] += 1
       frames.append(self.packer.make_can_msg(name, bus, values))
     return self.CI.update([(self.t, frames)])

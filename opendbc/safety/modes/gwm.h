@@ -27,10 +27,11 @@
 //   gwm_angle_control  MK4 steers by angle (FLAG_GWM_ANGLE_CONTROL): STEER_CMD carries a 14-bit angle at bytes 17-18
 //                      instead of the MK3 10-bit torque at bytes 12-13.
 // Runtime state (safety, zeroed on every mode change):
-//   gwm_long_blocked   MK4 op-cruise: the brake ends ACC (MADS keeps steering). Latched so the panda, not only
-//                      selfdrived, keeps active longitudinal blocked after the pedal is released; only the detent
-//                      (STALK_FURTHER) re-arms ACC, the one gesture openpilot re-enables ACC on (carstate
-//                      update_button_enable: setCruise only).
+//   gwm_long_blocked   MK4 op-cruise: the panda's own ACC authorization, independent of selfdrived (MADS can engage
+//                      steering only, so controls_allowed alone does not mean ACC was asked for). Starts blocked;
+//                      only a fresh FURTHER_DOWN detent with the brake up authorizes ACC, the one gesture openpilot
+//                      enables ACC on (carstate update_button_enable: setCruise only). Revoked by the brake (MADS
+//                      keeps steering), any stalk UP or 0xA1 cancel, and controls dropping (heartbeat, RX, relay).
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 
@@ -125,7 +126,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  if (msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
+  // EPS motor torque (MK3 B_RX_EPS_TORQUE), for the MK3 torque limits only: the MK4 steers by angle and its DBC has
+  // no such signal there (those bits are unmodeled on the MK4)
+  if (!safety_setup.gwm_angle_control && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
     int torque_meas_new = to_signed((((uint32_t)msg->data[13] & 0x7U) << 8) | msg->data[14], 11) + 548;
     update_sample(&safety.torque_meas, torque_meas_new);
 
@@ -161,6 +164,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     if (cancel_button || (!safety_setup.gwm_op_cruise && safety.brake_pressed)) {
       safety.acc_main_on = false;
     }
+    if (cancel_button) {
+      safety.gwm_long_blocked = true;
+    }
     pcm_cruise_check(safety.acc_main_on);
     safety.cruise_button_prev = cruise_button ? 1U : 0U;
   }
@@ -174,8 +180,10 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     // true, and pcm_cruise_check() only arms on a rising edge -- so every later stalk press would
     // be silently ignored until the driver happened to cancel. Drop the stale latch while controls
     // are off; re-arming still needs a fresh DOWN edge, so this cannot arm on its own.
+    // The ACC authorization goes with them: a re-arm without a new detent is steering only.
     if (!safety.controls_allowed) {
       safety.acc_main_on = false;
+      safety.gwm_long_blocked = true;
     }
     // Any stalk UP turns everything off, as in carstate (mk4_stalk_cancel): a light tap sets only STALK_UP, the
     // 0xA1 cancel bit needs the UP detent (route 1b9).
@@ -185,6 +193,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     bool stalk_down = GET_BIT(msg, 14U) && !stalk_up;
     if (stalk_up) {
       safety.acc_main_on = false;
+      safety.gwm_long_blocked = true;
     }
     if (stalk_down && !safety.gwm_gear_stalk_down_prev) {
       safety.acc_main_on = true;
@@ -339,6 +348,7 @@ static safety_config gwm_init(uint16_t param) {
   safety_setup.gwm_angle_control = GET_FLAG(param, FLAG_GWM_ANGLE_CONTROL);
   // MADS: the brake ends ACC in selfdrived and here (gwm_long_blocked), not lateral
   safety.brake_keeps_controls = safety_setup.gwm_op_cruise;
+  safety.gwm_long_blocked = true;  // no ACC before a detent (see the mode state above)
 #ifdef ALLOW_DEBUG
   const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
   safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);
