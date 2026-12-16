@@ -67,6 +67,20 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.cancel, True) in self._events(ret))
     self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
 
+  def test_a_gentle_down_drained_with_its_release_is_not_lost(self):
+    # Astra / Terra review: card drains a press and its release in one step; the panda sees both (and drops ACC on a
+    # gentle release while moving), so carstate must emit the lkas button too
+    wheel_speeds = {f"{s}_WHEEL_SPEED": 50. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    drive = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
+    for _ in range(3):
+      self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {}))
+    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {"STALK_DOWN": 0}))
+    self.assertTrue((BT.lkas, True) in self._events(ret))
+    # and a detent drained with its release still engages
+    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}),
+                       ("GEAR_STALK", 0, {}))
+    self.assertTrue((BT.setCruise, True) in self._events(ret))
+
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
     self.assertTrue((BT.cancel, True) in self._events(ret))

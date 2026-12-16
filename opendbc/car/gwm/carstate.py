@@ -215,16 +215,25 @@ class CarState(CarStateBase):
       #   gentle DOWN  (STALK_DOWN=1, STALK_FURTHER=0) -> ButtonType.lkas, lateral only (toggles on release)
       #   FURTHER_DOWN (STALK_DOWN=1, STALK_FURTHER=1) -> ButtonType.setCruise, lateral + ACC
       # The panda arms controls_allowed on any STALK_DOWN (gwm.h, GwmSafetyFlags.OP_CRUISE).
-      enable_gesture = bool(cp.vl["GEAR_STALK"]["STALK_DOWN"])
-      further = bool(cp.vl["GEAR_STALK"]["STALK_FURTHER"])
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
       gear_d = drive_mode == 1 and self.prev_drive_mode == 1
-      engage, lkas, self.engage_latch, self.gesture_fired = update_mk4_down_gestures(
-        enable_gesture=enable_gesture, further=further, gear_d=gear_d, v_ego=ret.vEgoRaw,
-        prev_enable_gesture=self.prev_enable_gesture, engage_latch=self.engage_latch,
-        gesture_fired=self.gesture_fired, prev_engage=self.prev_engage,
-      )
+      # Every 0xC7 frame of this step in order, as the panda sees them: when card drains a press and its release
+      # together, the last value alone loses the gesture, and the panda drops ACC on a gentle release that openpilot
+      # never saw (Astra / Terra review). A pulse on any frame is this step's event.
+      downs = cp.vl_all["GEAR_STALK"]["STALK_DOWN"]
+      frames = list(zip(downs, cp.vl_all["GEAR_STALK"]["STALK_FURTHER"], strict=True)) if downs else \
+               [(cp.vl["GEAR_STALK"]["STALK_DOWN"], cp.vl["GEAR_STALK"]["STALK_FURTHER"])]
+      engage = lkas = 0
+      enable_gesture, prev_frame_engage = self.prev_enable_gesture, self.prev_engage
+      for down, further in frames:
+        frame_engage, frame_lkas, self.engage_latch, self.gesture_fired = update_mk4_down_gestures(
+          enable_gesture=bool(down), further=bool(further), gear_d=gear_d, v_ego=ret.vEgoRaw,
+          prev_enable_gesture=enable_gesture, engage_latch=self.engage_latch,
+          gesture_fired=self.gesture_fired, prev_engage=prev_frame_engage,
+        )
+        engage, lkas = max(engage, frame_engage), max(lkas, frame_lkas)
+        enable_gesture, prev_frame_engage = bool(down), frame_engage
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
       # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so

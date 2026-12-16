@@ -446,7 +446,9 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   def _stalk(self, **values):
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, values))
 
-  def _detent(self, release_first=True):
+  def _detent(self, release_first=True, speed=10.):
+    # carstate engages ACC only on a gesture started with the car moving, and so does the panda's authorization
+    self._rx(self._speed_msg(speed))
     if release_first:
       self._stalk()
     self._stalk(STALK_DOWN=1, STALK_FURTHER=1)
@@ -524,6 +526,32 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
         self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
         self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
+
+  def test_a_detent_started_at_a_stop_never_authorizes_acc(self):
+    # Astra review: steering engaged at a stop, brake up, a detent there: carstate ignores the gesture (it began at
+    # <= 0.5 m/s), so the panda must not authorize ACC on it either, also once the car rolls
+    self._detent(speed=0.)
+    self._rx(self._speed_msg(10.))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
+    # pressed at a stop and pulled on to the detent once rolling: still the stationary gesture
+    self._stalk()
+    self._rx(self._speed_msg(0.))
+    self._stalk(STALK_DOWN=1)
+    self._rx(self._speed_msg(10.))
+    self._stalk(STALK_DOWN=1, STALK_FURTHER=1)
+    self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+    # a fresh pull while moving
+    self._detent()
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+
+  def test_acc_authorized_before_a_stop_holds_through_stop_and_go(self):
+    self._detent()
+    self._rx(self._speed_msg(0.))
+    self.assertTrue(self._tx(self._acc_cmd_msg(0, 10)))
+    self._rx(self._speed_msg(5.))
+    self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_gentle_down_while_moving_drops_acc(self):
     # Terra review: with ACC on, a gentle DOWN released short of the detent is carstate's lkas button, on which

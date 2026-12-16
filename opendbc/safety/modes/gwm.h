@@ -29,7 +29,8 @@
 // Runtime state (safety, zeroed on every mode change):
 //   gwm_long_blocked   MK4 op-cruise: the panda's own ACC authorization, independent of selfdrived (MADS can engage
 //                      steering only, so controls_allowed alone does not mean ACC was asked for). Starts blocked;
-//                      only a fresh FURTHER_DOWN detent with the brake up authorizes ACC, the one gesture openpilot
+//                      only a fresh FURTHER_DOWN detent with the brake up, in a gesture started with the car moving
+//                      (carstate engages on no other), authorizes ACC, the one gesture openpilot
 //                      enables ACC on (carstate update_button_enable: setCruise only). Revoked by the brake (MADS
 //                      keeps steering), any stalk UP or 0xA1 cancel, controls dropping (heartbeat, RX, relay), and
 //                      a gentle DOWN released without reaching the detent while moving: carstate's lkas button, on
@@ -207,7 +208,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     // rising edge (carstate) and H6Mads keeps a detent made with the brake held lat-only. STALK_FURTHER alone is
     // not enough: FURTHER_UP (the cancel) sets it too, and a detent held past the brake release has no new edge.
     bool stalk_detent = stalk_down && GET_BIT(msg, 12U);
-    if (stalk_detent && !safety.gwm_gear_stalk_detent_prev && !safety.brake_pressed) {
+    if (stalk_detent && !safety.gwm_gear_stalk_detent_prev && !safety.brake_pressed && safety.gwm_gesture_moving) {
       safety.gwm_long_blocked = false;
     }
     if (stalk_detent) {
