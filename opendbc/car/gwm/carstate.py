@@ -215,12 +215,10 @@ class CarState(CarStateBase):
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # MK4 runs its OWN cruise loop (pcmCruise=False): engagement + set-speed + personality come from
       # the wheel/stalk buttons, NOT the OEM ACC (which freezes its set speed once openpilot owns the car).
-      # The stalk's two DOWN gestures (msg 0xC7 GEAR_STALK) map onto two modes:
-      #   gentle DOWN released short of the detent, or a detent with the brake down -> ButtonType.lkas, lateral only
-      #   FURTHER_DOWN detent, brake up                                             -> ButtonType.setCruise, lateral + ACC
-      # The panda arms controls_allowed on any STALK_DOWN (gwm.h, GwmSafetyFlags.OP_CRUISE).
+      # One engage gesture, the DOWN detent of the stalk (msg 0xC7 GEAR_STALK, see mk4_stalk): brake up ->
+      # ButtonType.setCruise (lateral + ACC); brake down -> ButtonType.lkas (lateral only, MADS). A gentle DOWN is nothing.
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
-      # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
+      # is already D and the car is moving — a gear shift must not auto-engage.
       # every gear frame of this step and the last: N and back to D drained in one step is still a shift
       gear_all_d = drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
       gear_d = gear_all_d and self.prev_gear_all_d
@@ -292,7 +290,7 @@ class CarState(CarStateBase):
     if not self.CP.pcmCruise:
       for b in buttonEvents:
         # Detent press (setCruise) engages ACC. Wheel +/- only changes set-speed.
-        # Gentle DOWN is ButtonType.lkas — not here.
+        # A detent with the brake down is ButtonType.lkas (MADS, steering only) — not here.
         if b.type == ButtonType.setCruise and b.pressed:
           return True
     return False

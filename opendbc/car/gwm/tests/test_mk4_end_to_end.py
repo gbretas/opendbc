@@ -67,16 +67,14 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.cancel, True) in self._events(ret))
     self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
 
-  def test_a_gentle_down_drained_with_its_release_is_not_lost(self):
-    # Astra / Terra review: card drains a press and its release in one step; carstate must still emit the lkas button
-    # (the gentle release is carstate's rule only: the panda keeps its coarse ACC permission)
+  def test_a_gentle_down_is_nothing_and_a_drained_detent_is_not_lost(self):
+    # one engage gesture, the detent: a gentle DOWN emits nothing; a detent drained with its release still engages
     wheel_speeds = {f"{s}_WHEEL_SPEED": 50. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     drive = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
       self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {}))
     ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {"STALK_DOWN": 0}))
-    self.assertTrue((BT.lkas, True) in self._events(ret))
-    # and a detent drained with its release still engages
+    self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas)])
     ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}),
                        ("GEAR_STALK", 0, {}))
     self.assertTrue((BT.setCruise, True) in self._events(ret))
@@ -95,21 +93,12 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse((BT.setCruise, True) in events)
     self.assertTrue((BT.cancel, True) in events)
 
-  def test_the_last_gesture_of_a_drained_step_decides(self):
-    # Terra T7: a detent then a gentle DOWN in one drain: the last gesture decides, so carstate emits lkas, not setCruise
-    car = self._moving_in_d()
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}),
-                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {})))
-    self.assertTrue((BT.lkas, True) in events)
-    self.assertFalse((BT.setCruise, True) in events)
-
-  def test_a_second_detent_after_a_drained_one_is_not_a_gentle_release(self):
-    # Terra T8: the drained detent+release leaves the emitted level high; the next detent must still read as a detent
+  def test_a_second_detent_after_a_drained_one_is_another_engage(self):
+    # Terra T8: the drained detent+release leaves the emitted level high; the next detent must still be a fresh press
     car = self._moving_in_d()
     self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}))
-    self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, {})))
-    self.assertFalse((BT.lkas, True) in events)
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    self.assertTrue((BT.setCruise, True) in events)
 
   def test_a_gesture_begun_in_neutral_does_not_engage_after_the_shift_to_d(self):
     # Terra T13 / Astra: DOWN is also the N->D shift; the gear gate holds at the gesture's start, not at its event

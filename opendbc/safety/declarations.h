@@ -347,7 +347,6 @@ typedef struct {
   bool brake_keeps_controls;
 
   bool gwm_long_blocked;
-  bool gwm_gear_stalk_down_prev;
   bool gwm_gear_stalk_detent_prev;
 } SafetyState;
 

@@ -16,9 +16,9 @@ class TestMk4StalkGestures(unittest.TestCase):
     return self.g.update(frames, brake=brake, brake_last=brake if brake_last is None else brake_last, cancel=cancel,
                          gear_d=gear_d, moving=moving, counters_ok=counters_ok)
 
-  def test_detent_is_acc_and_gentle_release_is_steering_only(self):
+  def test_the_detent_is_the_only_gesture(self):
     self.assertIsNone(self.step(GENTLE))
-    self.assertEqual("lat", self.step(REST))
+    self.assertIsNone(self.step(REST))  # a gentle DOWN short of the detent is nothing
     self.assertEqual("acc", self.step(DETENT))
     self.assertIsNone(self.step(REST))  # the detent gesture's own release is nothing
     self.assertEqual("acc", self.step(GENTLE, DETENT, REST))  # a sweep through gentle to the detent is one detent
@@ -29,9 +29,13 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertIsNone(self.step(DETENT))
     self.assertEqual("acc", self.step(GENTLE, DETENT))  # back to gentle and on to the detent again, still held
 
-  def test_the_last_gesture_of_the_step_decides(self):
-    # Terra T7: a detent then a gentle DOWN drained together: steering only
-    self.assertEqual("lat", self.step(DETENT, REST, GENTLE, REST))
+  def test_further_without_down_is_no_detent(self):
+    # STALK_FURTHER is set by FURTHER_UP (the cancel) too: only DOWN + FURTHER is the detent, as in the panda
+    self.step(GENTLE)
+    self.assertIsNone(self.step((False, True, False)))
+
+  def test_a_gentle_pull_after_a_detent_changes_nothing(self):
+    self.assertEqual("acc", self.step(DETENT, REST, GENTLE, REST))
 
   def test_a_brake_anywhere_near_the_detent_is_steering_only(self):
     # the panda authorizes ACC only on a detent reached with the brake up; carstate is narrower: any pressed brake
@@ -55,7 +59,7 @@ class TestMk4StalkGestures(unittest.TestCase):
     # as in the panda, the DOWN of that frame is no DOWN at all: the next DOWN is a fresh pull
     self.step((True, False, True), cancel=True)
     self.step(GENTLE)
-    self.assertEqual("lat", self.step(REST))
+    self.assertEqual("acc", self.step(DETENT))
 
   def test_a_pull_with_a_step_out_of_d_counts_for_nothing(self):
     # Terra T13 / Astra: DOWN is also the N->D shift; N in any step of the pull voids it, its first step included
@@ -88,7 +92,7 @@ class TestMk4StalkGestures(unittest.TestCase):
         self.setUp()
         self.step(GENTLE, **void)
         self.assertIsNone(self.step(DETENT, REST, GENTLE))
-        self.assertEqual("lat", self.step(REST))  # the later pull is a valid one of its own
+        self.assertEqual("acc", self.step(DETENT))  # the later pull is a valid one of its own
 
   def test_a_lever_or_brake_already_down_at_the_first_step_is_no_fresh_press(self):
     # Neon: before the first frame nothing is known, so a detent held from the start is no fresh detent, and the brake

@@ -195,8 +195,8 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
 
 
 class TestGwmOpCruiseSafety(common.SafetyTestBase):
-  """MK4 owns its own cruise loop (pcmCruise=False): the panda arms controls on the gentle-or-further
-  DOWN stalk gesture (msg 0xC7 GEAR_STALK bit STALK_DOWN), not the FURTHER_DOWN-only msg 161 bit47 that
+  """MK4 owns its own cruise loop (pcmCruise=False): the panda arms controls on the DOWN detent of the
+  stalk (msg 0xC7 GEAR_STALK, STALK_DOWN + STALK_FURTHER), not the FURTHER_DOWN-only msg 161 bit47 that
   the MK3 path uses. Cancel (msg 161) still disarms; brake does not (MADS: keep lat). Uses the MK4 DBC + the OP_CRUISE flag."""
 
   TX_MSGS = None  # rx-only arm test; excludes this class from the cross-mode TX scan in common.py
@@ -204,8 +204,8 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
   SAFETY_MODEL = CarParams.SafetyModel.gwm
   SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE
 
-  def _gear_stalk_msg(self, down):
-    return self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1 if down else 0})
+  def _gear_stalk_msg(self, detent):
+    return self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": int(detent), "STALK_FURTHER": int(detent)})
 
   def _stalk_msg(self, enable=0, cancel=0):
     values = {"AP_ENABLE_COMMAND": enable, "AP_CANCEL_COMMAND": cancel}
@@ -226,11 +226,12 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
       self._rx(self.packer.make_can_msg_safety("GAS_PEDAL", 0, {"GAS_PEDAL_USER": raw * 0.393700787}))
       self.assertEqual(pressed, self.safety.safety_a.state.gas_pressed, f"{raw=}")
 
-  def test_gentle_down_engages(self):
+  def test_the_detent_engages_and_a_gentle_down_does_not(self):
     self.assertFalse(self.safety.get_controls_allowed())
     self._rx(self._gear_stalk_msg(False))
+    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1}))
     self.assertFalse(self.safety.get_controls_allowed())
-    self._rx(self._gear_stalk_msg(True))  # rising edge of STALK_DOWN
+    self._rx(self._gear_stalk_msg(True))  # on to the detent: its rising edge
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_further_down_161_does_not_engage(self):
@@ -278,7 +279,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertFalse(self.safety.get_controls_allowed())
 
   def test_no_engage_without_rising_edge(self):
-    # a held STALK_DOWN (no rest in between) must not re-arm after a cancel
+    # a held detent (no rest in between) must not re-arm after a cancel
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self._stalk_msg(cancel=1))
@@ -290,7 +291,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     # regression: controls_allowed can drop without a cancel press (heartbeat-engaged mismatch when
     # openpilot declines the gesture -- wrong gear or standstill -- an rx check failure, or relay
     # malfunction). The old acc_main_on latch stayed set, so no later stalk press could ever re-arm; op-cruise now arms
-    # on each fresh DOWN or detent edge instead.
+    # on each fresh detent edge instead.
     # Observed on route 000000fd--3227e9ca98: openpilot engaged for 1.4 s with controls_allowed=0.
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
@@ -299,11 +300,11 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self._rx(self._gear_stalk_msg(False))    # driver lets the lever rest
     self.assertFalse(self.safety.get_controls_allowed())
 
-    self._rx(self._gear_stalk_msg(True))     # fresh DOWN edge must arm again
+    self._rx(self._gear_stalk_msg(True))     # a fresh detent edge must arm again
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_stale_latch_drop_does_not_arm_by_itself(self):
-    # a lever resting after a controls drop never arms on its own: it still takes a fresh DOWN or detent edge.
+    # a lever resting after a controls drop never arms on its own: it still takes a fresh detent edge.
     self._rx(self._gear_stalk_msg(True))
     self.safety.set_controls_allowed(False)
     for _ in range(5):
@@ -400,9 +401,11 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   def setUp(self):
     super().setUp()
     self.VM = VehicleModel(CarInterface.get_non_essential_params(CAR.GWM_HAVAL_H6_MK4))
-    # engaged by the gentle-DOWN gesture (steering only), as on the car
-    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 0}))
-    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+    # engaged steering only, as on the car: the detent reached with the brake down (MADS)
+    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {}))
+    self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}))
+    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}))
+    self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
 
   def _speed_msg(self, speed):
     # wheel speed signal is kph (factor 0.05924739); tests pass m/s
@@ -544,19 +547,17 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self._detent()
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
-  def test_further_up_cancel_does_not_rearm_long(self):
-    # FURTHER_UP sets STALK_FURTHER too; after it, a gentle DOWN engages steering only
-    self._brake(True)
-    self._brake(False)
+  def test_further_up_cancel_and_a_gentle_down_engage_nothing(self):
+    # FURTHER_UP sets STALK_FURTHER too, but it is no detent; after it, a gentle DOWN engages nothing either
     self._stalk(STALK_UP=1, STALK_FURTHER=1)
     self.assertFalse(self.safety.get_controls_allowed())
     self._stalk()
     self._stalk(STALK_DOWN=1)
-    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self.safety.get_controls_allowed())
     self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_steering_only_engage_never_authorizes_acc(self):
-    # the gentle DOWN (setUp) arms steering only: the panda accepts no active ACC before a detent, whatever selfdrived
+    # the detent with the brake down (setUp) arms steering only: no active ACC before a detent with the brake up, whatever selfdrived
     # sends (Astra review: an ACC authorization of its own, not controls_allowed)
     self.assertTrue(self.safety.get_controls_allowed())
     self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
@@ -567,8 +568,8 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertTrue(self._tx(self._acc_cmd_msg(0, 10)))
 
   def test_cancel_revokes_acc_until_the_next_detent(self):
-    # any way out (light UP, 0xA1 cancel, controls lost to heartbeat / RX / relay) revokes ACC: a re-arm with the gentle
-    # DOWN is steering only again
+    # any way out (light UP, 0xA1 cancel, controls lost to heartbeat / RX / relay) revokes ACC: a re-arm with the brake
+    # down is steering only again
     for cancel in ("light_up", "a1_cancel", "controls_lost"):
       with self.subTest(cancel=cancel):
         self._detent()
@@ -580,15 +581,17 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         else:
           self.safety.set_controls_allowed(False)
         self._stalk()
-        self._stalk(STALK_DOWN=1)
+        self._brake(True)
+        self._stalk(STALK_DOWN=1, STALK_FURTHER=1)
+        self._brake(False)
         self.assertTrue(self.safety.get_controls_allowed())
         self.assertTrue(self._tx(self._acc_cmd_msg(0, 0)))
         self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
         self.assertFalse(self._tx(self._acc_cmd_msg(0, 10)))
 
-  def test_speed_and_gentle_release_are_carstate_rules(self):
-    # minimal D (council): the panda keeps the coarse rules and carstate's are narrower (mk4_stalk). A detent at a stop
-    # and a gentle release while moving: carstate engages ACC on neither, so the panda need not block them
+  def test_speed_is_a_carstate_rule_and_a_gentle_down_is_nothing(self):
+    # minimal D (council): the panda keeps the coarse rules and carstate's are narrower (mk4_stalk). A detent at a stop:
+    # carstate does not engage, so the panda need not block it. A gentle DOWN changes nothing on either side
     self._detent(speed=0.)
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
     self._stalk()
@@ -616,7 +619,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     for _ in range(2):
       self.safety.safety_heartbeat_check()
     self.assertEqual(2, self.safety.safety_a.state.heartbeat_engaged_mismatches)
-    for frames in ([{}, {"STALK_DOWN": 1}], [{"STALK_DOWN": 1, "STALK_FURTHER": 1}]):
+    for frames in ([{}, {"STALK_DOWN": 1, "STALK_FURTHER": 1}], [{"STALK_DOWN": 1}, {"STALK_DOWN": 1, "STALK_FURTHER": 1}]):
       self.safety.safety_heartbeat_check()
       for values in frames:
         self._stalk(**values)
@@ -682,7 +685,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           self.safety.safety_heartbeat_check()
         panda_acc = self._tx(self._acc_cmd_msg(100, 0))
         # the unsafe direction: openpilot believes ACC is on while the panda drops every gas and brake frame. The
-        # panda may be the more permissive one (a detent at a stop, a gentle release, a brake released inside the
+        # panda may be the more permissive one (a detent at a stop or out of D, a brake released inside the
         # detent's step), never the reverse
         self.assertFalse(model.acc and not panda_acc, f"openpilot ACC on, panda blocking: {seed=} {step=}")
         self.assertFalse(model.enabled and not self.safety.get_controls_allowed(), f"engaged, panda off: {seed=} {step=}")

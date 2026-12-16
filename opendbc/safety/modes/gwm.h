@@ -13,7 +13,7 @@
 #define GWM_LONG_CONTROL        0x143U // TX from OP to PCM
 #define GWM_BLIND_SPOT          0x16FU
 #define GWM_HUD                 0x23DU
-#define GWM_GEAR_STALK          0xC7U  // RX, MK4 op-cruise: gentle/further DOWN lever gesture (arms controls)
+#define GWM_GEAR_STALK          0xC7U  // RX, MK4 op-cruise: DOWN detent lever gesture (arms controls)
 #define GWM_GAS_PEDAL           0xB5U  // RX, MK4: driver gas pedal (GAS_PEDAL_USER); 0x60 GAS_POSITION stays 0 on MK4
 #define GWM_WHEEL_ACC_BUTTONS   0x254U // TX to CAMERA, MK4: wheel-scroll UP click so the camera set speed follows openpilot
 
@@ -22,7 +22,7 @@
 #define GWM_CAMERA_BUS  2U
 
 // Mode state (safety_setup, set in gwm_init from the safety param):
-//   gwm_op_cruise      MK4 owns its own cruise loop (FLAG_GWM_OP_CRUISE): arm controls on the gentle-DOWN stalk gesture
+//   gwm_op_cruise      MK4 owns its own cruise loop (FLAG_GWM_OP_CRUISE): arm controls on the DOWN-detent stalk gesture
 //                      (GWM_GEAR_STALK) instead of the FURTHER_DOWN-only msg 161 bit47.
 //   gwm_angle_control  MK4 steers by angle (FLAG_GWM_ANGLE_CONTROL): STEER_CMD carries a 14-bit angle at bytes 17-18
 //                      instead of the MK3 10-bit torque at bytes 12-13.
@@ -180,12 +180,13 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // MK4 op-cruise: every fresh DOWN or detent of the gear stalk enters controls (resetting the heartbeat count), and a
-  // fresh detent with the brake up authorizes ACC. Cancel disarms via GWM_ADAS_ACTIVATION above (UP detent) and
+  // MK4 op-cruise: a fresh DOWN detent of the gear stalk enters controls (resetting the heartbeat count) and, with the
+  // brake up, authorizes ACC; a gentle DOWN short of the detent is nothing (carstate's single engage gesture).
+  // Cancel disarms via GWM_ADAS_ACTIVATION above (UP detent) and
   // STALK_UP here (any UP); brake does not (MADS keeps steering, gwm_tx_hook rejects active ACC instead).
   if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
     // Controls can drop without a cancel (heartbeat, RX check, relay): the ACC authorization goes with them, so a
-    // re-arm by a gentle DOWN is steering only until a detent.
+    // re-arm by a detent with the brake down is steering only until the next detent.
     if (!safety.controls_allowed) {
       safety.gwm_long_blocked = true;
     }
@@ -202,14 +203,13 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
       exit_controls();
       safety.gwm_long_blocked = true;
     }
-    if ((stalk_down && !safety.gwm_gear_stalk_down_prev) || detent_edge) {
+    if (detent_edge) {
       enter_controls();
+      // with the brake down, steering only (MADS); a detent held past the brake release has no new edge
+      if (!safety.brake_pressed) {
+        safety.gwm_long_blocked = false;
+      }
     }
-    // a detent held past the brake release has no new edge: the brake must be up as the detent is reached
-    if (detent_edge && !safety.brake_pressed) {
-      safety.gwm_long_blocked = false;
-    }
-    safety.gwm_gear_stalk_down_prev = stalk_down;
     safety.gwm_gear_stalk_detent_prev = stalk_detent;
   }
 }
@@ -338,7 +338,7 @@ static safety_config gwm_init(uint16_t param) {
   // Separate array so MK3 (which has no 0xC7) doesn't fault on a missing message.
   static const RxCheck gwm_op_cruise_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
-    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // MK4: gentle-DOWN engage gesture
+    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // MK4: DOWN-detent engage gesture
     {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // MK4: driver gas pedal
   };
 
