@@ -111,6 +111,48 @@ class TestMk4EndToEnd(unittest.TestCase):
     events = self._events(self._update(*car, ("GEAR_STALK", 0, {})))
     self.assertFalse((BT.lkas, True) in events)
 
+  def test_a_gesture_begun_in_neutral_does_not_engage_after_the_shift_to_d(self):
+    # Terra T13 / Astra: DOWN is also the N->D shift; the gear gate holds at the gesture's start, not at its event
+    for end in ({}, {"STALK_DOWN": 1, "STALK_FURTHER": 1}):
+      with self.subTest(end=end):
+        self._ci()
+        wheel_speeds = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 10. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
+        for _ in range(3):
+          self._update(wheel_speeds, ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("GEAR_STALK", 0, {}))
+        self._update(wheel_speeds, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+        events = []
+        for _ in range(3):
+          events += self._events(self._update(wheel_speeds, ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}), ("GEAR_STALK", 0, {"STALK_DOWN": 1})))
+        events += self._events(self._update(wheel_speeds, ("GEAR_STALK", 0, end)))
+        events += self._events(self._update(wheel_speeds, ("GEAR_STALK", 0, {})))
+        self.assertFalse(any(t in (BT.lkas, BT.setCruise) for t, _ in events), events)
+
+  def test_a_held_ap_cancel_around_a_detent_does_not_engage(self):
+    # Astra: the panda disarms on every 0xA1 cancel frame; a detent drained with them must not engage openpilot
+    car = self._moving_in_d()
+    cancel = ("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1})
+    self._update(*car, cancel)
+    events = self._events(self._update(*car, cancel, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    events += self._events(self._update(*car, cancel))
+    self.assertFalse((BT.setCruise, True) in events)
+
+  def test_a_brake_tap_drained_in_one_step_is_pressed(self):
+    # Fable: the panda ended ACC on the press frame, so selfdrived must see the brake even when the step ends released
+    car = self._moving_in_d()
+    ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
+    self.assertTrue(ret.brakePressed)
+
+  def test_a_fresh_up_inside_a_held_cancel_is_another_cancel(self):
+    # Terra T12 / Fable: UP, then (next step) a release and UP again: the panda disarmed twice, openpilot must cancel twice
+    self._update(("GEAR_STALK", 0, {"STALK_UP": 1}))
+    events = self._events(self._update(("GEAR_STALK", 0, {}), ("GEAR_STALK", 0, {"STALK_UP": 1})))
+    self.assertTrue((BT.cancel, True) in events)
+
+  def test_a_frame_of_the_wrong_length_is_ignored(self):
+    # Astra / Terra T15 / Neon / Fable: the panda ignores it by length; it must not raise out of CarInterface.update
+    self.t += 10_000_000
+    self.CI.update([(self.t, [(addr, b"\x00" * 4, 0) for addr in (0xA1, 0xC7, 0x120, 0x13B)])])
+
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
     self.assertTrue((BT.cancel, True) in self._events(ret))

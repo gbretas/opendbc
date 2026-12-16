@@ -221,10 +221,13 @@ class CarState(CarStateBase):
       gear_d = drive_mode == 1 and self.prev_drive_mode == 1
       # The DOWN gestures as the panda judged them, frame by frame in bus order (brake, speed and stalk interleaved):
       # each event is a fresh press, and the last one of the step decides, as the panda applies them in order.
-      # A gear shift is no engage, whatever the panda arms on (it drops the event, the panda only gets stricter).
+      # A gear shift is no engage, whatever the panda arms on (openpilot only gets stricter): the gesture must start in
+      # D (the mirror latches in_drive at the DOWN edge) and the step must still be in D. Nor does a step with a cancel
+      # (0xA1 or UP) engage: the panda disarms on every cancel frame, also on a held 0xA1 around a detent.
       events, fresh_up = self.stalk_mirror.pop_events()
-      if not gear_d:
+      if not gear_d or cancel:
         events = []
+      self.stalk_mirror.in_drive = gear_d
       gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[events[-1]] if events else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so

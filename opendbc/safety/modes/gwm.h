@@ -34,7 +34,7 @@
 //                      enables ACC on (carstate update_button_enable: setCruise only). Revoked by the brake (MADS
 //                      keeps steering), any stalk UP or 0xA1 cancel, controls dropping (heartbeat, RX, relay), and
 //                      a gentle DOWN released without reaching the detent while moving: carstate's lkas button, on
-//                      which selfdrived drops ACC and keeps steering (mk4_stalk.update_mk4_down_gestures).
+//                      which selfdrived drops ACC and keeps steering (openpilot copy: mk4_stalk.Mk4StalkMirror).
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 

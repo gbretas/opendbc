@@ -1,14 +1,23 @@
 import unittest
 
-from opendbc.car.gwm.mk4_stalk import BRAKE2, GEAR_STALK, WHEEL_SPEEDS, Mk4StalkMirror, mk4_stalk_cancel
+from opendbc.car.gwm.gwmcan import gwm_checksum
+from opendbc.car.gwm.mk4_stalk import AP_STALK, BRAKE2, GEAR_STALK, WHEEL_SPEEDS, Mk4StalkMirror, mk4_stalk_cancel
 
 
-def _speed(m, ms):
+def _speed(m, ms, crc_ok=True):
   raw = int(ms * 3.6 / 0.05924739 + 0.5)
   dat = bytearray(64)
   for i in (1, 3, 41, 43):
     dat[i], dat[i + 1] = raw >> 8, raw & 0xFF
+  dat[0] = gwm_checksum(WHEEL_SPEEDS, None, dat) ^ (0 if crc_ok else 1)
   m.frame(WHEEL_SPEEDS, bytes(dat))
+
+
+def _ap_cancel(m, crc_ok=True):
+  dat = bytearray(8)
+  dat[5] = 0x40  # AP_CANCEL_COMMAND, bit 46
+  dat[0] = gwm_checksum(AP_STALK, None, dat) ^ (0 if crc_ok else 1)
+  m.frame(AP_STALK, bytes(dat))
 
 
 def _brake(m, pressed):
@@ -25,6 +34,7 @@ def _stalk(m, down=False, further=False, up=False):
 
 def _mirror(speed=10.):
   m = Mk4StalkMirror()
+  m.in_drive = True
   _speed(m, speed)
   _stalk(m)
   return m
@@ -121,6 +131,59 @@ class TestMk4StalkMirror(unittest.TestCase):
     _stalk(m, down=True, further=True)
     _stalk(m, up=True)
     self.assertEqual([], m.pop_events()[0])
+
+  def test_a_gesture_started_out_of_d_counts_for_nothing(self):
+    # Terra T13 / Astra: DOWN is also the N->D shift; carstate's gear gate is latched at the DOWN edge
+    for further in (False, True):
+      with self.subTest(further=further):
+        m = _mirror()
+        m.in_drive = False
+        _stalk(m, down=True)
+        m.in_drive = True
+        _stalk(m, down=True, further=further)
+        _stalk(m)
+        self.assertEqual([], m.pop_events()[0])
+
+  def test_ap_cancel_ends_the_gesture(self):
+    # Astra / Neon: a 0xA1 cancel drops the panda's controls; a detent or release of the same pull must not engage
+    for further in (False, True):
+      with self.subTest(further=further):
+        m = _mirror()
+        _stalk(m, down=True)
+        _ap_cancel(m)
+        _stalk(m, down=True, further=further)
+        _stalk(m)
+        self.assertEqual([], m.pop_events()[0])
+    m = _mirror()
+    _stalk(m, down=True, further=True)
+    _ap_cancel(m)
+    self.assertEqual([], m.pop_events()[0])
+
+  def test_frames_the_panda_rejects_are_ignored(self):
+    # Astra / Terra T14-T15 / Neon / Fable: a wrong length (no IndexError in CarInterface.update), a bad CRC
+    m = _mirror(0.)
+    _speed(m, 10., crc_ok=False)
+    _stalk(m, down=True, further=True)
+    self.assertEqual([], m.pop_events()[0])  # the panda still has 0 m/s: no gesture
+    m = _mirror()
+    _stalk(m, down=True)
+    _ap_cancel(m, crc_ok=False)
+    _stalk(m)
+    self.assertEqual(["lat"], m.pop_events()[0])
+    m = _mirror(0.)
+    for address in (WHEEL_SPEEDS, BRAKE2, GEAR_STALK, AP_STALK):
+      m.frame(address, b"\xff" * 4)
+    self.assertEqual((0, False, False), (m.speed_mm_s, m.brake, m.down_prev))
+
+  def test_wheel_speeds_decode_all_four_wheels(self):
+    # Fable: each wheel's 13 bits at bytes 1, 3, 41, 43, averaged like the panda's sample
+    m = Mk4StalkMirror()
+    dat = bytearray(64)
+    for i, raw in zip((1, 3, 41, 43), (0x1000, 0x0800, 0x0400, 0x0200), strict=True):
+      dat[i], dat[i + 1] = (raw >> 8) | 0xE0, raw & 0xFF  # the top 3 bits are not speed
+    dat[0] = gwm_checksum(WHEEL_SPEEDS, None, dat)
+    m.frame(WHEEL_SPEEDS, bytes(dat))
+    self.assertEqual(int(0x1E00 / 4 * 0.05924739 / 3.6 * 1000 + 0.5), m.speed_mm_s)
 
 
 class TestMk4StalkCancel(unittest.TestCase):

@@ -332,19 +332,21 @@ class TestGwmSafetyId(unittest.TestCase):
 
 class GestureModel:
   """openpilot's side of the stalk for the differential test, as card and selfdrived see it: every frame goes to
-  carstate's copy of the panda rules (Mk4StalkMirror, the same bytes in the same order), and once per card step the
-  MADS long rules (openpilot mads_h6.H6Mads.update, mirrored here: opendbc cannot import openpilot) act on the step's
-  last gesture event, its cancel edge and its brake, as carstate reports them (gear D)."""
+  carstate's copy of the panda rules (Mk4StalkMirror, the same bytes in the same order), and once per card step
+  carstate's gating (no gesture in a step with a cancel) and the MADS long rules (openpilot mads_h6.H6Mads.update,
+  mirrored here: opendbc cannot import openpilot) act on the step's last gesture event, its cancel and its brake, as
+  carstate reports them (gear D; carstate's own gear gate is tested in test_mk4_end_to_end)."""
 
   def __init__(self):
     self.mirror = Mk4StalkMirror()
+    self.mirror.in_drive = True
     self.enabled = False
     self.long = False
     self.brake = False
     self.step_brake = False
-    self.step_up = False
-    self.step_fresh_up = False
-    self.up_prev = False
+    self.up = False  # the parser's last value (cp.vl), which a step without the frame keeps
+    self.ap_cancel = False
+    self.step_cancel = False
     self.prev_cancel = False
 
   def frame(self, address, dat):
@@ -353,26 +355,29 @@ class GestureModel:
       self.brake = bool(dat[1] & 0x08)
       self.step_brake |= self.brake
     if address == 0xC7:
-      up = bool(dat[1] & 0x20)
-      self.step_up |= up
-      self.step_fresh_up |= up and not self.up_prev
-      self.up_prev = up
+      self.up = bool(dat[1] & 0x20)
+      self.step_cancel |= self.up
+    if address == 0xA1:
+      self.ap_cancel = bool(dat[5] & 0x40)
+      self.step_cancel |= self.ap_cancel
 
   def end_step(self):
-    events, _ = self.mirror.pop_events()
+    events, fresh_up = self.mirror.pop_events()
+    cancel = mk4_stalk_cancel(self.step_cancel or self.ap_cancel, self.up)
+    if cancel:
+      events = []
     if self.step_brake or self.brake:
       self.long = False  # MADS: the brake ends ACC, steering stays
     if events:
       self.enabled = True
       self.long = events[-1] == "acc" and not (self.step_brake or self.brake)  # braking: steering only (brake_held)
-    cancel = mk4_stalk_cancel(False, self.step_up)
-    # buttonCancel on either edge of the step's cancel level, or a fresh UP inside it: off, and no engage this step
-    if cancel != self.prev_cancel or self.step_fresh_up:
+    # buttonCancel on either edge of the step's cancel level, or a fresh UP inside a held one: off
+    if cancel != self.prev_cancel or (fresh_up and cancel and self.prev_cancel):
       self.enabled = False
     self.prev_cancel = cancel
     if not self.enabled:
       self.long = False
-    self.step_brake = self.step_up = self.step_fresh_up = False
+    self.step_brake = self.step_cancel = False
 
   @property
   def acc(self):
@@ -636,17 +641,19 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
       model.end_step()
       for step in range(steps):
         # a card step drains 1-5 frames (a stalled card more), in bus order
-        for _ in range(rng.choice((1, 1, 1, 2, 3, 5))):
-          kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed"))
+        for _ in range(rng.choice((0, 1, 1, 1, 2, 3, 5))):
+          kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed", "cancel"))
           if kind == "stalk":
             down, further, up = rng.random() < 0.6, rng.random() < 0.5, rng.random() < 0.1
             self._send(model, "GEAR_STALK", {"STALK_DOWN": int(down), "STALK_FURTHER": int(further and (down or up)),
                                              "STALK_UP": int(up)})
           elif kind == "brake":
             self._send(model, "BRAKE2", {"PEDAL_BRAKE_PRESSED": int(rng.random() < 0.5)})
+          elif kind == "cancel":
+            self._send(model, "STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": int(rng.random() < 0.2)})
           else:
-            kph = rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.))  # around the 0.5 m/s gesture threshold too
-            self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": kph for w in wheels})
+            # each wheel on its own (the decode of all four), around the 0.5 m/s gesture threshold too
+            self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.)) for w in wheels})
         model.end_step()
         panda_acc = self._tx(self._acc_cmd_msg(100, 0))
         # the unsafe direction: openpilot believes ACC is on while the panda drops every gas and brake frame. The
