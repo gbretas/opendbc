@@ -1,189 +1,90 @@
 import unittest
 
-from opendbc.car.gwm.gwmcan import gwm_checksum
-from opendbc.car.gwm.mk4_stalk import AP_STALK, BRAKE2, GEAR_STALK, WHEEL_SPEEDS, Mk4StalkMirror, mk4_stalk_cancel
+from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
+
+GENTLE, DETENT, REST, UP = (True, False, False), (True, True, False), (False, False, False), (False, False, True)
 
 
-def _speed(m, ms, crc_ok=True):
-  raw = int(ms * 3.6 / 0.05924739 + 0.5)
-  dat = bytearray(64)
-  for i in (1, 3, 41, 43):
-    dat[i], dat[i + 1] = raw >> 8, raw & 0xFF
-  dat[0] = gwm_checksum(WHEEL_SPEEDS, None, dat) ^ (0 if crc_ok else 1)
-  m.frame(WHEEL_SPEEDS, bytes(dat))
+class TestMk4StalkGestures(unittest.TestCase):
+  """carstate's per-step judgment of the DOWN gestures, fail-closed (narrower than the panda, gwm.h)."""
 
+  def setUp(self):
+    self.g = Mk4StalkGestures()
+    self.step(REST)
 
-def _ap_cancel(m, crc_ok=True):
-  dat = bytearray(8)
-  dat[5] = 0x40  # AP_CANCEL_COMMAND, bit 46
-  dat[0] = gwm_checksum(AP_STALK, None, dat) ^ (0 if crc_ok else 1)
-  m.frame(AP_STALK, bytes(dat))
+  def step(self, *frames, brake=False, brake_last=None, cancel=False, gear_d=True, moving=True):
+    return self.g.update(frames, brake=brake, brake_last=brake if brake_last is None else brake_last, cancel=cancel,
+                         gear_d=gear_d, moving=moving)
 
+  def test_detent_is_acc_and_gentle_release_is_steering_only(self):
+    self.assertIsNone(self.step(GENTLE))
+    self.assertEqual("lat", self.step(REST))
+    self.assertEqual("acc", self.step(DETENT))
+    self.assertIsNone(self.step(REST))  # the detent gesture's own release is nothing
+    self.assertEqual("acc", self.step(GENTLE, DETENT, REST))  # a sweep through gentle to the detent is one detent
 
-def _brake(m, pressed):
-  dat = bytearray(64)
-  dat[1] = 0x08 if pressed else 0
-  m.frame(BRAKE2, bytes(dat))
+  def test_every_detent_is_a_fresh_event(self):
+    # Terra T8: two detents in a row are two presses, however the steps split them; a held one is not
+    self.assertEqual("acc", self.step(DETENT, REST, DETENT))
+    self.assertIsNone(self.step(DETENT))
+    self.assertEqual("acc", self.step(GENTLE, DETENT))  # back to gentle and on to the detent again, still held
 
+  def test_the_last_gesture_of_the_step_decides(self):
+    # Terra T7: a detent then a gentle DOWN drained together: steering only
+    self.assertEqual("lat", self.step(DETENT, REST, GENTLE, REST))
 
-def _stalk(m, down=False, further=False, up=False):
-  dat = bytearray(8)
-  dat[1] = (0x40 if down else 0) | (0x10 if further else 0) | (0x20 if up else 0)
-  m.frame(GEAR_STALK, bytes(dat))
+  def test_a_brake_anywhere_near_the_detent_is_steering_only(self):
+    # the panda authorizes ACC only on a detent reached with the brake up; carstate is narrower: any pressed brake
+    # frame in the step, or the brake still down at the end of the last one, keeps the detent steering only
+    self.assertEqual("lat", self.step(DETENT, brake=True, brake_last=False))
+    self.step(REST, brake=True)
+    self.assertEqual("lat", self.step(DETENT, brake=False))  # pressed at the last step's end: released in this one
+    self.assertEqual("acc", self.step(REST, DETENT))
 
+  def test_a_step_with_a_cancel_engages_nothing_and_ends_the_pull(self):
+    self.assertIsNone(self.step(DETENT, cancel=True))
+    self.step(REST)
+    self.step(GENTLE)
+    self.assertIsNone(self.step(GENTLE, cancel=True))
+    self.assertIsNone(self.step(DETENT))  # the panda dropped controls on the cancel: this pull is over
+    self.assertIsNone(self.step(REST))
 
-def _mirror(speed=10.):
-  m = Mk4StalkMirror()
-  m.in_drive = True
-  _speed(m, speed)
-  _stalk(m)
-  return m
+  def test_up_with_down_is_a_cancel_not_a_gesture(self):
+    self.assertIsNone(self.step((True, True, True), cancel=True))
+    self.assertIsNone(self.step(REST))
+    # as in the panda, the DOWN of that frame is no DOWN at all: the next DOWN is a fresh pull
+    self.step((True, False, True), cancel=True)
+    self.step(GENTLE)
+    self.assertEqual("lat", self.step(REST))
 
+  def test_a_pull_with_a_step_out_of_d_counts_for_nothing(self):
+    # Terra T13 / Astra: DOWN is also the N->D shift; N in any step of the pull voids it, its first step included
+    for first_step_in_d in (False, True):
+      for end in (REST, DETENT):
+        with self.subTest(first_step_in_d=first_step_in_d, end=end):
+          self.setUp()
+          self.step(GENTLE, gear_d=first_step_in_d)
+          if first_step_in_d:
+            self.step(GENTLE, gear_d=False)
+          self.step(GENTLE)
+          self.assertIsNone(self.step(end))
+    self.setUp()
+    self.step(GENTLE)
+    self.assertIsNone(self.step(DETENT, gear_d=False))
 
-class TestMk4StalkMirror(unittest.TestCase):
-  """carstate's copy of the panda's stalk rules (gwm.h), frame by frame."""
-
-  def test_gentle_release_while_moving_is_steering_only(self):
-    m = _mirror()
-    _stalk(m, down=True)
-    self.assertEqual([], m.pop_events()[0])
-    _stalk(m)
-    self.assertEqual(["lat"], m.pop_events()[0])
-
-  def test_detent_with_the_brake_up_is_acc(self):
-    m = _mirror()
-    _stalk(m, down=True, further=True)
-    self.assertEqual(["acc"], m.pop_events()[0])
-    _stalk(m)
-    self.assertEqual([], m.pop_events()[0])  # the detent gesture's own release is nothing
-
-  def test_sweep_through_gentle_to_the_detent_is_one_acc(self):
-    m = _mirror()
-    _stalk(m, down=True)
-    _stalk(m, down=True, further=True)
-    _stalk(m)
-    self.assertEqual(["acc"], m.pop_events()[0])
-
-  def test_detent_with_the_brake_down_is_steering_only(self):
-    m = _mirror()
-    _brake(m, True)
-    _stalk(m, down=True, further=True)
-    self.assertEqual(["lat"], m.pop_events()[0])
-
-  def test_at_a_stop_no_gesture_at_all(self):
+  def test_a_pull_begun_at_a_stop_counts_for_nothing(self):
     # car_events lets steering engage with a foot on the brake only because no gesture fires below 0.5 m/s
-    for speed in (0., 0.4):
-      with self.subTest(speed=speed):
-        m = _mirror(speed)
-        _stalk(m, down=True, further=True)
-        _stalk(m)
-        _stalk(m, down=True)
-        _stalk(m)
-        self.assertEqual([], m.pop_events()[0])
-    m = _mirror(0.6)
-    _stalk(m, down=True, further=True)
-    self.assertEqual(["acc"], m.pop_events()[0])
+    self.step(GENTLE, moving=False)
+    self.assertIsNone(self.step(DETENT))
+    self.assertIsNone(self.step(REST))
+    self.step(GENTLE, moving=False)
+    self.assertIsNone(self.step(REST))
+    self.assertEqual("acc", self.step(DETENT, moving=True))  # a fresh pull while moving
 
-  def test_order_within_a_step_is_the_panda_order(self):
-    # Council / Terra T6: the brake as of the detent frame decides, not the step's last brake value
-    m = _mirror()
-    _brake(m, True)
-    _stalk(m, down=True, further=True)
-    _brake(m, False)
-    self.assertEqual(["lat"], m.pop_events()[0])
-    m = _mirror()
-    _brake(m, True)
-    _brake(m, False)
-    _stalk(m, down=True, further=True)
-    self.assertEqual(["acc"], m.pop_events()[0])
-    # Terra T1: the speed as of the gesture's start decides
-    m = _mirror(0.3)
-    _stalk(m, down=True, further=True)
-    _speed(m, 10.)
-    self.assertEqual([], m.pop_events()[0])
-
-  def test_every_gesture_is_a_fresh_event(self):
-    # Terra T8: two detents in a row are two presses, however the steps split them
-    m = _mirror()
-    _stalk(m, down=True, further=True)
-    _stalk(m)
-    _stalk(m, down=True, further=True)
-    self.assertEqual(["acc", "acc"], m.pop_events()[0])
-
-  def test_every_fresh_up_is_reported(self):
-    m = _mirror()
-    _stalk(m, up=True)
-    self.assertTrue(m.pop_events()[1])
-    _stalk(m, up=True)
-    self.assertFalse(m.pop_events()[1])  # held: no new cancel
-    _stalk(m)
-    _stalk(m, up=True)
-    self.assertTrue(m.pop_events()[1])
-
-  def test_up_cancels_the_pending_gestures(self):
-    # Terra T12: UP then a gentle DOWN then UP+DOWN: the masked DOWN must not read as a gentle release
-    m = _mirror()
-    _stalk(m, up=True)
-    _stalk(m, down=True)
-    _stalk(m, down=True, up=True)
-    self.assertEqual([], m.pop_events()[0])
-    m = _mirror()
-    _stalk(m, down=True, further=True)
-    _stalk(m, up=True)
-    self.assertEqual([], m.pop_events()[0])
-
-  def test_a_gesture_started_out_of_d_counts_for_nothing(self):
-    # Terra T13 / Astra: DOWN is also the N->D shift; carstate's gear gate is latched at the DOWN edge
-    for further in (False, True):
-      with self.subTest(further=further):
-        m = _mirror()
-        m.in_drive = False
-        _stalk(m, down=True)
-        m.in_drive = True
-        _stalk(m, down=True, further=further)
-        _stalk(m)
-        self.assertEqual([], m.pop_events()[0])
-
-  def test_ap_cancel_ends_the_gesture(self):
-    # Astra / Neon: a 0xA1 cancel drops the panda's controls; a detent or release of the same pull must not engage
-    for further in (False, True):
-      with self.subTest(further=further):
-        m = _mirror()
-        _stalk(m, down=True)
-        _ap_cancel(m)
-        _stalk(m, down=True, further=further)
-        _stalk(m)
-        self.assertEqual([], m.pop_events()[0])
-    m = _mirror()
-    _stalk(m, down=True, further=True)
-    _ap_cancel(m)
-    self.assertEqual([], m.pop_events()[0])
-
-  def test_frames_the_panda_rejects_are_ignored(self):
-    # Astra / Terra T14-T15 / Neon / Fable: a wrong length (no IndexError in CarInterface.update), a bad CRC
-    m = _mirror(0.)
-    _speed(m, 10., crc_ok=False)
-    _stalk(m, down=True, further=True)
-    self.assertEqual([], m.pop_events()[0])  # the panda still has 0 m/s: no gesture
-    m = _mirror()
-    _stalk(m, down=True)
-    _ap_cancel(m, crc_ok=False)
-    _stalk(m)
-    self.assertEqual(["lat"], m.pop_events()[0])
-    m = _mirror(0.)
-    for address in (WHEEL_SPEEDS, BRAKE2, GEAR_STALK, AP_STALK):
-      m.frame(address, b"\xff" * 4)
-    self.assertEqual((0, False, False), (m.speed_mm_s, m.brake, m.down_prev))
-
-  def test_wheel_speeds_decode_all_four_wheels(self):
-    # Fable: each wheel's 13 bits at bytes 1, 3, 41, 43, averaged like the panda's sample
-    m = Mk4StalkMirror()
-    dat = bytearray(64)
-    for i, raw in zip((1, 3, 41, 43), (0x1000, 0x0800, 0x0400, 0x0200), strict=True):
-      dat[i], dat[i + 1] = (raw >> 8) | 0xE0, raw & 0xFF  # the top 3 bits are not speed
-    dat[0] = gwm_checksum(WHEEL_SPEEDS, None, dat)
-    m.frame(WHEEL_SPEEDS, bytes(dat))
-    self.assertEqual(int(0x1E00 / 4 * 0.05924739 / 3.6 * 1000 + 0.5), m.speed_mm_s)
+  def test_up_alone_releases_the_pull_without_a_gesture(self):
+    # an UP frame ends DOWN: the release is in a cancel step, so nothing
+    self.step(GENTLE)
+    self.assertIsNone(self.step(UP, cancel=True))
 
 
 class TestMk4StalkCancel(unittest.TestCase):

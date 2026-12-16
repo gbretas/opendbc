@@ -3,7 +3,7 @@ from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.gwm.values import DBC, CAR
-from opendbc.car.gwm.mk4_stalk import Mk4StalkMirror, mk4_stalk_cancel
+from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
 import copy
 
 GearShifter = structs.CarState.GearShifter
@@ -65,8 +65,7 @@ class CarState(CarStateBase):
     self.lc_nudge_frames = 0            # MK4 frames of torque > 110 toward the blinker (lane change nudge debounce)
 
     # MK4 own-cruise (pcmCruise=False) button/engage state (see update()).
-    # the panda's stalk rules, fed every main-bus frame in order by interface.update (see Mk4StalkMirror)
-    self.stalk_mirror = Mk4StalkMirror()
+    self.stalk_gestures = Mk4StalkGestures()
     self.prev_speed_up = 0
     self.prev_speed_down = 0
     # synthetic long-press latch so a momentary scroll click steps +/-5 km/h (see MK4_SCROLL_HOLD)
@@ -219,16 +218,13 @@ class CarState(CarStateBase):
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
       gear_d = drive_mode == 1 and self.prev_drive_mode == 1
-      # The DOWN gestures as the panda judged them, frame by frame in bus order (brake, speed and stalk interleaved):
-      # each event is a fresh press, and the last one of the step decides, as the panda applies them in order.
-      # A gear shift is no engage, whatever the panda arms on (openpilot only gets stricter): the gesture must start in
-      # D (the mirror latches in_drive at the DOWN edge) and the step must still be in D. Nor does a step with a cancel
-      # (0xA1 or UP) engage: the panda disarms on every cancel frame, also on a held 0xA1 around a detent.
-      events, fresh_up = self.stalk_mirror.pop_events()
-      if not gear_d or cancel:
-        events = []
-      self.stalk_mirror.in_drive = gear_d
-      gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[events[-1]] if events else None
+      # The step's DOWN gestures, judged fail-closed so that openpilot stays narrower than the panda (see mk4_stalk):
+      # the last one of the step decides, as a fresh press.
+      stalk = cp.vl_all["GEAR_STALK"]
+      event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["STALK_FURTHER"], stalk["STALK_UP"], strict=True),
+                                         brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
+                                         cancel=cancel, gear_d=gear_d, moving=ret.vEgoRaw > 0.5)
+      gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[event] if event is not None else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
       # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so
@@ -258,8 +254,6 @@ class CarState(CarStateBase):
         *create_button_events(speed_up, self.prev_speed_up, {1: ButtonType.accelCruise}),
         *create_button_events(speed_down, self.prev_speed_down, {1: ButtonType.decelCruise}),
         *create_button_events(int(cancel), self.prev_cancel, {1: ButtonType.cancel}),
-        # a fresh UP inside a step that starts and ends with the cancel held: the panda disarmed on it
-        *([structs.CarState.ButtonEvent(pressed=True, type=ButtonType.cancel)] if fresh_up and cancel and self.prev_cancel else []),
       ]
       self.prev_speed_up, self.prev_speed_down = speed_up, speed_down
       self.prev_cancel = int(cancel)

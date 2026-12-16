@@ -349,8 +349,6 @@ typedef struct {
   bool gwm_long_blocked;
   bool gwm_gear_stalk_down_prev;
   bool gwm_gear_stalk_detent_prev;
-  bool gwm_gesture_moving;   // the current DOWN gesture started with the car moving
-  bool gwm_gesture_detent;   // the current DOWN gesture reached the detent
 } SafetyState;
 
 typedef struct {

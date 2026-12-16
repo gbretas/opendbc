@@ -142,16 +142,26 @@ class TestMk4EndToEnd(unittest.TestCase):
     ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
     self.assertTrue(ret.brakePressed)
 
-  def test_a_fresh_up_inside_a_held_cancel_is_another_cancel(self):
-    # Terra T12 / Fable: UP, then (next step) a release and UP again: the panda disarmed twice, openpilot must cancel twice
-    self._update(("GEAR_STALK", 0, {"STALK_UP": 1}))
-    events = self._events(self._update(("GEAR_STALK", 0, {}), ("GEAR_STALK", 0, {"STALK_UP": 1})))
-    self.assertTrue((BT.cancel, True) in events)
+  def test_a_detent_as_the_brake_comes_up_is_steering_only(self):
+    # Astra (council): the brake down at the end of the last step and released in the detent's: the panda saw the
+    # detent with the brake down (no ACC), so carstate must not engage ACC either
+    car = self._moving_in_d()
+    self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}))
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}),
+                                       ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})))
+    self.assertTrue((BT.lkas, True) in events)
+    self.assertFalse((BT.setCruise, True) in events)
 
   def test_a_frame_of_the_wrong_length_is_ignored(self):
-    # Astra / Terra T15 / Neon / Fable: the panda ignores it by length; it must not raise out of CarInterface.update
-    self.t += 10_000_000
-    self.CI.update([(self.t, [(addr, b"\x00" * 4, 0) for addr in (0xA1, 0xC7, 0x120, 0x13B)])])
+    # Terra T17 / Fable: the panda ignores a stalk, brake or cancel frame of another length, so carstate must too (the
+    # CANParser reads it): a short 0xC7 with the detent bits engages nothing, one with UP cancels nothing
+    car = self._moving_in_d()
+    self._update(*car)
+    for bits in (0x50, 0x20):  # DOWN + FURTHER, UP (byte 1)
+      self.t += 10_000_000
+      frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
+      ret = self.CI.update([(self.t, [*frames, (0xC7, bytes([0, bits, 0, 0]), 0)])])
+      self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas, BT.cancel)])
 
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))

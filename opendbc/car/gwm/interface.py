@@ -5,6 +5,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.carstate import CarState
+from opendbc.car.gwm.mk4_stalk import MK4_GESTURE_LENGTHS
 from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 
 SteerControlType = structs.CarParams.SteerControlType
@@ -83,11 +84,12 @@ class CarInterface(CarInterfaceBase):
     # bytes and patch only the driver-torque field there (see gwmcan.create_wheel_touch_mk4). can_packets is a
     # list of (nanos, [(address, dat, src), ...]) tuples (see can_capnp_to_list) -- index, don't attribute.
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
+      # the stalk gestures read only frames the panda accepts (mk4_stalk): drop main-bus ones of another length
+      can_packets = [(t, [m for m in msgs if m[2] != 0 or len(m[1]) == MK4_GESTURE_LENGTHS.get(m[0], len(m[1]))])
+                     for t, msgs in can_packets]
       CS = cast(CarState, self.CS)
       for _, msgs in can_packets:
         for address, dat, src in msgs:
-          if src == 0:
-            CS.stalk_mirror.frame(address, bytes(dat))  # brake / speed / stalk in bus order, as the panda sees them
           if address == 0x147 and src == 0:
             CS.eps_stock_raw = bytes(dat)
           # Camera ACC (0x2AB) on cam bus — re-TX to main with openpilot set speed (cluster display)
