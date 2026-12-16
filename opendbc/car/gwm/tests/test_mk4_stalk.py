@@ -100,7 +100,7 @@ class TestMk4ButtonEnable(unittest.TestCase):
       from opendbc.car.gwm.carstate import CarState
       from opendbc.car import structs
     except ImportError as e:
-      raise unittest.SkipTest(str(e))
+      raise unittest.SkipTest(str(e)) from e
     cls.CarState = CarState
     cls.ButtonType = structs.CarState.ButtonEvent.Type
 

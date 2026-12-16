@@ -7,10 +7,12 @@ these go through the same path card.py does.
 import unittest
 
 from collections import Counter
+from typing import cast
 
 from opendbc.can.dbc import SignalType
 from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.carstate import MK4_CRUISE_LONG_PRESS
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
 from opendbc.car.gwm.values import CAR
@@ -90,7 +92,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     for _ in range(n):
       self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, ws))
       self._apply(lat_active=True, angle=angle)
-      out.append(self.CI.CC.lat_active_out)
+      out.append(cast(CarController, self.CI.CC).lat_active_out)
     return out
 
   def test_latch_gets_kph_and_the_commanded_angle(self):
@@ -122,7 +124,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     # carcontroller: a sustained 180 nudge does not hand the wheel to the driver while the lane change is on
     for _ in range(100):
       step(180., True, True)
-    self.assertTrue(self.CI.CC.lat_active_out)
+    self.assertTrue(cast(CarController, self.CI.CC).lat_active_out)
     # below lane change speed the blinker is a turn: 120 is not pressed
     ws_slow = {f"{s}_WHEEL_SPEED": 20. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     for _ in range(3):
@@ -137,7 +139,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     # without openpilot's lane change (blinker only, assist not on), the same push is a takeover
     for _ in range(20):
       step(180., True, False)
-    self.assertFalse(self.CI.CC.lat_active_out)
+    self.assertFalse(cast(CarController, self.CI.CC).lat_active_out)
 
   def test_authority_byte_waits_for_the_eps_before_ramping(self):
     # the OEM camera holds 3F/81 until A_RX = 1 (route 1d4--12: 4 frames)
@@ -214,7 +216,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     for _ in range(2):
       self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1}))
       self._apply(lat_active=True)
-    self.assertTrue(self.CI.CC.lat_active_out)
+    self.assertTrue(cast(CarController, self.CI.CC).lat_active_out)
 
   def _eps_not_obeying(self, frames, desired, enabled=True):
     """controlsd's loop: latActive drops while carState reports the fault (controlsd.py CC.latActive)."""
@@ -253,7 +255,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 2}), ("STEER_AND_AP_STALK", 0, stalk))
       self.assertFalse(ret.steerFaultTemporary)
       self._apply(lat_active=True)
-      self.assertFalse(self.CI.CC.lat_active_out)
+      self.assertFalse(cast(CarController, self.CI.CC).lat_active_out)
 
 
 if __name__ == "__main__":

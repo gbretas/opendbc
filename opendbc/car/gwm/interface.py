@@ -1,4 +1,7 @@
+from typing import cast
+
 from opendbc.car import structs, get_safety_config, Bus, create_button_events
+from opendbc.car.can_definitions import CanData
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.carstate import CarState
@@ -56,7 +59,8 @@ class CarInterface(CarInterfaceBase):
     self.press_gac_button = False
     self.last_gac_press_frame = -self.GAC_SYNC_INTERVAL    # self.frame comes from CarInterfaceBase
 
-  def apply(self, CC, now_nanos):
+  def apply(self, c: structs.CarControl, now_nanos: int | None = None) -> tuple[structs.CarControl.Actuators, list[CanData]]:
+    CC = c
     self.enabled = CC.enabled
     self.lat_active = CC.latActive
     hud_control = CC.hudControl
@@ -70,7 +74,7 @@ class CarInterface(CarInterfaceBase):
       # What the carcontroller actually requested, not CC.latActive: while it leaves the wheel idle (driver override hold,
       # waiting for the wheel back near center) the EPS is not meant to obey, and a hold longer than the 1.5 s grab
       # hold-off with light hands raised a false steerFaultTemporary latched until disengage (Neon, P3 review).
-      self.lat_active = self.CC.lat_active_out
+      self.lat_active = cast(CarController, self.CC).lat_active_out
     return ret
 
   def update(self, can_packets):
@@ -79,19 +83,20 @@ class CarInterface(CarInterfaceBase):
     # bytes and patch only the driver-torque field there (see gwmcan.create_wheel_touch_mk4). can_packets is a
     # list of (nanos, [(address, dat, src), ...]) tuples (see can_capnp_to_list) -- index, don't attribute.
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
+      CS = cast(CarState, self.CS)
       for _, msgs in can_packets:
         for address, dat, src in msgs:
           if address == 0x147 and src == 0:
-            self.CS.eps_stock_raw = bytes(dat)
+            CS.eps_stock_raw = bytes(dat)
           # Camera ACC (0x2AB) on cam bus — re-TX to main with openpilot set speed (cluster display)
           if address == 0x2AB and src == 2:
-            self.CS.acc_stock_raw = bytes(dat)
+            CS.acc_stock_raw = bytes(dat)
           # ACC_CMD / LATERAL_STATE: keep raw camera frames so packer cannot zero unmodeled
           # bytes that the OEM cluster uses for Vmax/ICC chrome (route 00000020 eng).
           if address == 0x143 and src == 2:
-            self.CS.acc_cmd_stock_raw = bytes(dat)
+            CS.acc_cmd_stock_raw = bytes(dat)
           if address == 0x23D and src == 2:
-            self.CS.hud_stock_raw = bytes(dat)
+            CS.hud_stock_raw = bytes(dat)
 
     ret = super().update(can_packets)
 

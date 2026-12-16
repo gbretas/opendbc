@@ -51,7 +51,6 @@ def get_signal_range(signal):
   return physical_min, physical_max
 
 
-
 class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, common.LongitudinalGasBrakeSafetyTest):
   # steer, long, wheel touch, cancel, HUD, ACC cluster, set-speed click
   TX_MSGS = [[0x12B, 0], [0x143, 0], [0x147, 2], [0xA1, 2], [0x23D, 0], [0x2AB, 0], [0x254, 2]]
@@ -323,10 +322,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   STEER_ANGLE_MAX = 360  # deg, matches gwm.h max_angle 3600 (0.1 deg units)
   DEG_TO_CAN = 10
 
-  # vehicle-model path (like Tesla): v1 rate lookups unused
-  ANGLE_RATE_BP = None
-  ANGLE_RATE_UP = None
-  ANGLE_RATE_DOWN = None
+  # vehicle-model path (like Tesla): no v1 rate lookups, the tests that use them are overridden below
 
   LATERAL_FREQUENCY = 50  # Hz
 
