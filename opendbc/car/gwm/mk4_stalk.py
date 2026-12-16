@@ -46,7 +46,7 @@ class Mk4StalkGestures:
     # unknown until seen: a lever already held at the first step is no fresh pull, and the brake may have been down
     self.down_prev = True
     self.detent_prev = False
-    self.pull_ok = False     # every step of this pull so far was moving, in D, with no cancel and clean counters
+    self.pull_ok = False     # a pull is held, and every step of it so far was moving, in D, with no cancel and clean counters
     self.brake_prev = True   # the brake at the end of the last step
 
   def update(self, stalk: Iterable[float], *, brake: bool, brake_last: bool, cancel: bool,
@@ -69,6 +69,8 @@ class Mk4StalkGestures:
       detent = position == MK4_STALK_DETENT
       if down and not self.down_prev:
         self.pull_ok = True  # a step of the pull out of D, stopped, canceled or with bad counters voids it below
+      elif not down:
+        self.pull_ok = False  # a release ends the pull
       if detent and not self.detent_prev:
         detent_ok = self.pull_ok
       self.down_prev, self.detent_prev = down, detent

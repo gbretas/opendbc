@@ -82,6 +82,18 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.step(GENTLE)
     self.assertEqual("acc", self.step(DETENT))
 
+  def test_a_byte_the_lever_never_sends_starts_no_pull(self):
+    # Astra (confirmation 3): moving in D throughout, 0F 5B 5A stayed off but 4B 0F 5B 5A engaged on the gentle pull's
+    # eligibility; a release ends the pull, so neither does
+    for frames in ((REST, 0x5B, DETENT), (GENTLE, REST, 0x5B, DETENT)):
+      with self.subTest(frames=frames):
+        self.setUp()
+        self.assertIsNone(self.step(*frames))
+        self.assertIsNone(self.step(REST))
+        self.assertEqual("acc", self.step(GENTLE, DETENT))
+    self.setUp()
+    self.assertEqual("acc", self.step(GENTLE, 0x5B, DETENT))  # inside a held pull it changes nothing
+
   def test_a_byte_the_lever_never_sends_cannot_hide_a_shift(self):
     # Astra (confirmation 2): [N, 5B] [D] x4 [D, 5A] engaged: skipping 5B lost the shift's DOWN, so the 5A in D looked
     # like a fresh pull. A byte the lever never sends counts as DOWN held: the next pull needs a valid release
