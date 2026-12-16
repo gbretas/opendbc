@@ -18,6 +18,8 @@ from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
 from opendbc.car.gwm.values import CAR
 
 BT = structs.CarState.ButtonEvent.Type
+# GEAR_STALK_POSITION as the lever sends it (each bit with its complement): the detent is exactly 0x5A
+DETENT, GENTLE, REST, UP = ({"GEAR_STALK_POSITION": p} for p in (0x5A, 0x4B, 0x0F, 0x2D))
 DBC = 'gwm_haval_h6_mk4_generated'
 
 
@@ -63,7 +65,7 @@ class TestMk4EndToEnd(unittest.TestCase):
   def test_light_stalk_up_is_a_cancel_next_to_a_personality_pulse(self):
     # the dash (3) differs from the personality (1), so this same step also appends a gap-adjust pulse
     self.CI.current_personality = 1
-    ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
+    ret = self._update(("GEAR_STALK", 0, UP), ("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
     self.assertTrue((BT.cancel, True) in self._events(ret))
     self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
 
@@ -73,9 +75,9 @@ class TestMk4EndToEnd(unittest.TestCase):
     drive = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
       self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {}))
-    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {"STALK_DOWN": 0}))
+    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, GENTLE), ("GEAR_STALK", 0, REST))
     self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas)])
-    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}),
+    ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), drive, ("GEAR_STALK", 0, DETENT),
                        ("GEAR_STALK", 0, {}))
     self.assertTrue((BT.setCruise, True) in self._events(ret))
 
@@ -94,24 +96,24 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.cancel, True) in events)
 
   def test_a_second_detent_after_a_drained_one_is_another_engage(self):
-    # Terra T8: the drained detent+release leaves the emitted level high; the next detent must still be a fresh press
+    # Terra T8: a detent drained with its release, then the next detent: two presses
     car = self._moving_in_d()
-    self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    self._update(*car, ("GEAR_STALK", 0, DETENT), ("GEAR_STALK", 0, {}))
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT)))
     self.assertTrue((BT.setCruise, True) in events)
 
   def test_a_gesture_begun_in_neutral_does_not_engage_after_the_shift_to_d(self):
-    # Terra T13 / Astra: DOWN is also the N->D shift; the gear gate holds at the gesture's start, not at its event
-    for end in ({}, {"STALK_DOWN": 1, "STALK_FURTHER": 1}):
+    # Terra T13 / Astra: DOWN is also the N->D shift; the gear gate holds in every step of the pull, its start included
+    for end in ({}, DETENT):
       with self.subTest(end=end):
         self._ci()
         wheel_speeds = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 10. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
         for _ in range(3):
           self._update(wheel_speeds, ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("GEAR_STALK", 0, {}))
-        self._update(wheel_speeds, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+        self._update(wheel_speeds, ("GEAR_STALK", 0, GENTLE))
         events = []
         for _ in range(3):
-          events += self._events(self._update(wheel_speeds, ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}), ("GEAR_STALK", 0, {"STALK_DOWN": 1})))
+          events += self._events(self._update(wheel_speeds, ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}), ("GEAR_STALK", 0, GENTLE)))
         events += self._events(self._update(wheel_speeds, ("GEAR_STALK", 0, end)))
         events += self._events(self._update(wheel_speeds, ("GEAR_STALK", 0, {})))
         self.assertFalse(any(t in (BT.lkas, BT.setCruise) for t, _ in events), events)
@@ -121,7 +123,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     car = self._moving_in_d()
     cancel = ("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1})
     self._update(*car, cancel)
-    events = self._events(self._update(*car, cancel, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    events = self._events(self._update(*car, cancel, ("GEAR_STALK", 0, DETENT)))
     events += self._events(self._update(*car, cancel))
     self.assertFalse((BT.setCruise, True) in events)
 
@@ -136,7 +138,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     # detent with the brake down (no ACC), so carstate must not engage ACC either
     car = self._moving_in_d()
     self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}),
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT),
                                        ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})))
     self.assertTrue((BT.lkas, True) in events)
     self.assertFalse((BT.setCruise, True) in events)
@@ -179,7 +181,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     # Astra / Terra T17: the panda drops a 0x13B of another length or with a bad CRC; carstate must not read it as moving
     self._stopped_in_d()
     moving = self._packed("WHEEL_SPEEDS", {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
-    detent = self._packed("GEAR_STALK", {"STALK_DOWN": 1, "STALK_FURTHER": 1})
+    detent = self._packed("GEAR_STALK", DETENT)
     for bad in ((moving[0], moving[1][:8], 0), (moving[0], bytes([moving[1][0] ^ 1]) + moving[1][1:], 0)):
       events = []
       for stalk in (detent, self._packed("GEAR_STALK", {})):
@@ -192,10 +194,10 @@ class TestMk4EndToEnd(unittest.TestCase):
     # Astra: moving must hold at the end of the last step too, not only at the end of the pull's first step
     self._stopped_in_d()
     moving = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
-    events = self._events(self._update(("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), moving))
+    events = self._events(self._update(("GEAR_STALK", 0, DETENT), moving))
     events += self._events(self._update(moving, ("GEAR_STALK", 0, {})))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
-    events = self._events(self._update(moving, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    events = self._events(self._update(moving, ("GEAR_STALK", 0, DETENT)))
     self.assertTrue((BT.setCruise, True) in events)  # moving in both steps: a fresh detent engages
 
   @staticmethod
@@ -215,15 +217,29 @@ class TestMk4EndToEnd(unittest.TestCase):
     gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
       self._update(self._wheels(2.), gear, ("GEAR_STALK", 0, {}))
-    self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), self._wheels(2.)),
+    self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT), self._wheels(2.)),
                     (self._wheels(0.), gear, ("GEAR_STALK", 0, {})))
+
+  def test_a_pull_that_reaches_its_detent_at_a_stop_counts_for_nothing(self):
+    # Astra (round 4): [gentle moving][stop + detent][release] engaged on motion checked only at DOWN
+    gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
+    for _ in range(3):
+      self._update(self._wheels(36.), gear, ("GEAR_STALK", 0, REST))
+    self._update(self._wheels(36.), gear, ("GEAR_STALK", 0, GENTLE))
+    self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT)), (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
+
+  def test_a_malformed_detent_byte_engages_nothing(self):
+    # Astra (round 4): DOWN and FURTHER without their complements is no detent (0xC7 has no checksum), as in the panda
+    car = self._moving_in_d()
+    for position in (0x5B, 0x58, 0x7A, 0xDA, 0x5E):
+      self._no_engage((*car, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position})), (*car, ("GEAR_STALK", 0, REST)))
 
   def test_rear_wheels_alone_do_not_make_the_car_move(self):
     # Astra (confirmation): the rear block's CRC is checked by neither layer, so motion is the front wheels'
     stopped = self._stopped_in_d()
     for _ in range(3):
       self._update(self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {}))
-    self._no_engage((self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})),
+    self._no_engage((self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, DETENT)),
                     (self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {})))
 
   def test_a_speed_frame_with_a_stuck_counter_does_not_make_the_car_move(self):
@@ -237,7 +253,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       self._raw(stuck(0.))
     ret = self._raw(stuck(36.))
     self.assertEqual(0., ret.vEgoRaw)
-    self._no_engage((stopped[1], ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})), (stopped[1], ("GEAR_STALK", 0, {})))
+    self._no_engage((stopped[1], ("GEAR_STALK", 0, DETENT)), (stopped[1], ("GEAR_STALK", 0, {})))
 
   def test_no_pull_counts_until_the_counter_history_is_clean(self):
     # Astra (confirmation 2): card's and the panda's counter histories start apart (pandad sets the safety mode after card
@@ -248,7 +264,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       self._update(*car, cancel_clear, ("GEAR_STALK", 0, {}))
     jump = self.packer.make_can_msg("STEER_AND_AP_STALK", 0, {"COUNTER": (self.counters[cancel_clear[:2]] + 5) % 15})
     frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
-    detent = ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})
+    detent = ("GEAR_STALK", 0, DETENT)
     events = self._events(self._raw(*frames, jump, self.packer.make_can_msg(*detent)))
     events += self._events(self._update(*car, cancel_clear, ("GEAR_STALK", 0, {})))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
@@ -261,7 +277,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     car = self._moving_in_d()
     self._update(car[0], ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}),
                  ("GEAR_STALK", 0, {}))
-    self._no_engage((*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})), (*car, ("GEAR_STALK", 0, {})))
+    self._no_engage((*car, ("GEAR_STALK", 0, DETENT)), (*car, ("GEAR_STALK", 0, {})))
 
   def test_neutral_drained_between_two_drive_frames_voids_the_pull(self):
     # Astra / Terra T13: N and back to D in one step is a shift; the gear gate reads every DRIVE_GEAR frame of the step
@@ -269,26 +285,26 @@ class TestMk4EndToEnd(unittest.TestCase):
 
     def gear(g):
       return ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": g})
-    events = self._events(self._update(car[0], gear(1), gear(2), ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), gear(1)))
+    events = self._events(self._update(car[0], gear(1), gear(2), ("GEAR_STALK", 0, DETENT), gear(1)))
     events += self._events(self._update(*car, ("GEAR_STALK", 0, {})))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_an_earlier_pull_is_not_validated_by_a_later_one_in_the_same_step(self):
     # Astra / Neon / Terra T18: a pull begun at a stop, then detent, release and a fresh DOWN drained while moving
     stopped = self._stopped_in_d()
-    self._update(*stopped, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+    self._update(*stopped, ("GEAR_STALK", 0, GENTLE))
     car = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}), stopped[1])
     for _ in range(3):  # the car moves off, the lever still held
-      self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}),
-                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1})))
+      self._update(*car, ("GEAR_STALK", 0, GENTLE))
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT), ("GEAR_STALK", 0, {}),
+                                       ("GEAR_STALK", 0, GENTLE)))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_a_brake_pressed_and_released_with_the_detent_is_steering_only(self):
     # Fable: every brake frame of the step counts, not only the last
     car = self._moving_in_d()
     events = self._events(self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}),
-                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+                                       ("GEAR_STALK", 0, DETENT)))
     self.assertTrue((BT.lkas, True) in events)
     self.assertFalse((BT.setCruise, True) in events)
 
@@ -299,7 +315,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue(ret.gasPressed)
 
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
-    ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
+    ret = self._update(("GEAR_STALK", 0, UP), ("GEAR_STALK", 0, REST))
     self.assertTrue((BT.cancel, True) in self._events(ret))
 
   def test_no_personality_pulses_without_openpilot_long(self):

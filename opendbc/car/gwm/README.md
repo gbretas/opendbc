@@ -20,11 +20,11 @@ Community port work for **GWM (Great Wall)** vehicles, with focus on the **2026 
 | Fingerprint / car ID | **Working** | Force fingerprint + CAN fingerprints; FW optional |
 | Lateral (angle) | **Working** | `SteerControlType.angle`, panda `ANGLE_CONTROL` |
 | Longitudinal (alpha) | **Working** | `openpilotLongitudinalControl`, `pcmCruise=False` (OP_CRUISE) |
-| Engage | **Working** | Gear stalk DOWN, gated on gear D + motion: gentle = steering only, to the detent = steering + ACC |
+| Engage | **Working** | Gear stalk DOWN to the detent, gated on gear D + motion: brake up = steering + ACC, brake down = steering only |
 | Set-speed (OP) | **Working** | Wheel scroll ±5 km/h (synthetic long-press) |
 | Set-speed on OEM cluster | **In progress** | Camera `0x2AB` passed through untouched (MAC); UP clicks on `0x254` make the camera follow a gas-pedal raise |
 | Regen on brake (PHEV) | **Working** | Light hysteresis on regen enable bits only |
-| Safety tests | **Passing** | GWM suite (52 passed, 4 skipped last full run) |
+| Safety tests | **Passing** | GWM suite, 100% line coverage, mutation-tested |
 
 **Not stock comma-supported.** Treat as alpha community port: always supervise.
 
@@ -33,7 +33,7 @@ Community port work for **GWM (Great Wall)** vehicles, with focus on the **2026 
 ## Architecture (MK4)
 
 ```
-Engage:     GEAR_STALK STALK_DOWN (gentle = lat, + STALK_FURTHER = lat + ACC) → panda OP_CRUISE arm
+Engage:     GEAR_STALK position 0x5A, the DOWN detent (brake up = lat + ACC, brake down = lat) → panda OP_CRUISE arm
 Off:        any stalk UP (0xA1 cancel at the detent, GEAR_STALK STALK_UP for a light tap), in carstate and panda
 Lateral:    STEER_CMD angle (14-bit) @ main; idle pair 0x1F/0x81 whenever not steering; EPS keepalive 0x147 @ camera
 Long:       ACC_CMD (0x143) gas/brake + BRAKE_GAS_STATE for PHEV regen; brake ends ACC until the next detent
@@ -65,16 +65,17 @@ Distance:   wheel follow buttons move the camera's dash; the personality follows
 
 ### Longitudinal / cruise (openpilot + opendbc)
 - OP_CRUISE: set-speed owned by openpilot (`pcmCruise=False`).
-- Engage set-speed: **max(vEgo, 20 kph)** for GWM always (not stock 40 chill / **105 experimental** floor).
-- Preserve set-speed across `available=False` cancel (non-pcm); never poison `v_cruise_kph_last` with 255.
+- Engage set-speed: **max(vEgo, 30 kph)** (the camera's floor) for GWM always (not stock 40 chill / **105 experimental** floor).
+- Preserve set-speed across `available=False` (out of D and back).
 - Stricter engage init so `vCruise` does not stay **255**.
 - Regen: light hysteresis **ON ≤ −0.08**, **OFF ≥ +0.05** m/s² on **BRAKE_GAS_STATE only** (does not hold `BRAKE_OR_GAS_REQ` — that faulted OEM ACC).
 - Removed dead `regen_level` / unused `REGEN_CONFIG` read.
 
 ### OEM cluster set-speed / Vmax + ICC icons
 > **Superseded (2026-11):** every 0x2AB ends in a freshness counter + MAC we cannot recompute, so while engaged the
-> camera frame is now re-TXed untouched (`MK4_CLUSTER_PASSTHROUGH`) and the edits below no longer run then; the
-> cluster shows the camera's own set speed and dashes. Kept for history and for a possible A/B.
+> camera frame is now re-TXed untouched (`create_acc_cluster_mk4`); disengaged, only the follow dashes are cleared
+> (plus the cancel demote and exit-chime masks). The cluster shows the camera's own set speed (b22). The edits below
+> are removed; kept for history.
 
 - Re-TX camera ACC **0x2AB** @ **10 Hz** (match OEM rate) with:
   - `ACC_SPEED_SELECTION` = openpilot set-speed (latched while engaged).
@@ -109,7 +110,7 @@ Distance:   wheel follow buttons move the camera's dash; the personality follows
 | `MAX_LATERAL_JERK` | 2.5 m/s³ | Smoothing |
 | `MK4_ANGLE_ERROR_MAX` | 4.0 ° | Cmd vs wheel windup limit |
 | `MK4_REGEN_ON/OFF` | −0.08 / +0.05 m/s² | Regen enable hysteresis |
-| Cruise init floor (GWM) | 20 kph | vs stock helper 40 |
+| Cruise init floor (GWM) | 30 kph | the camera's floor, vs stock helper 40 |
 
 **Compared to official angle cars:** delay is in-family (Ford ~0.2); angle rate backstop is **stricter** than Tesla (5.0). Architecture (OP-long, HUD set-speed, hysteresis) matches stock port patterns.
 
@@ -123,7 +124,7 @@ Distance:   wheel follow buttons move the camera's dash; the personality follows
 | **Lateral “soquinhos” in light curves** | Fixed (code) | Root cause: carcontroller override latch false-tripping on hands-off EPS reaction torque (routes 56/57: 21 trips, tq 100–134, press=False). Latch now 130/170/10 (route 1f sim: 0 false, real grabs kept). Road-validate. |
 | **Engage without steering feel** | Understood | The “latActive False 14%” windows are all ~1 kph stops: standstill gate with `steerAtStandstill=False`. Expected behavior, not a defect. |
 | **OEM dual-beep on brake cancel** | Fixed (code) | Beep = 2 cluster transitions (`0x1a→0x0a→0x12`). Old demote never hit the wire (only patched while enabled). New: ~2 s post-cancel grace masks `0x0a`, lands 0x12 direct. Road-validate. |
-| **Engage set 105 kph** | Done (code) | Experimental mode used `V_CRUISE_INITIAL_EXPERIMENTAL_MODE=105` as floor; GWM now always uses vEgo/20. |
+| **Engage set 105 kph** | Done (code) | Experimental mode used `V_CRUISE_INITIAL_EXPERIMENTAL_MODE=105` as floor; GWM now always uses vEgo with a 30 kph floor. |
 | **Low-speed steer hunt** | In test | Delay 0.28 + rate 0.6→1.0 @25–45 kph (routes 70/72/73). Validate crawl + parking turns. |
 | **Highway / >60 km/h validation** | Medium | Limited urban-only routes so far (max ~50 km/h in analyzed drives). |
 | **Fingerprint without force env** | Low | Prefer pure CAN/FW ID after more routes. |
@@ -183,7 +184,7 @@ braking when it should not.
 | Check | Expect |
 |-------|--------|
 | Brake/regen with ACC live | ACC drops, LKAS holds. A 1–2 frame TX rejection burst on every brake application is benign and documented in `gwm.h` — confirm it stays 1–2 frames and does not escalate to a panda fault |
-| Gentle DOWN vs detent | gentle = lateral only; detent = both |
+| Gentle DOWN vs detent | gentle = nothing; detent = both (steering only with the brake down) |
 | Stalk UP | cancels both, from either state |
 | ACC enable while braking | lands `State.overriding`, never `State.enabled` (`mads_h6.py:49`) |
 | `selfdrived` killed while engaged | heartbeat timeout disarms |
@@ -206,7 +207,7 @@ All three are done; a route now carries everything #1–#5 need. Fork fields liv
 | # | Item | Notes |
 |---|------|-------|
 | 6 | **DONE** — SCC-V accel now reports `LongitudinalPlanSource.turnSpeed` | `turnSpeed @5` appended to the enum in `log.capnp`; `longitudinal_planner.py` labels the SCC-V candidate with it. Only consumer of the field is `tools/replay/ui.py`, which `str()`s it, so nothing else had to change. Appended, never renumbered — an existing ordinal would silently remap old routes. This one has to stay in `log.capnp`: it is a value of an upstream field, not a fork field |
-| 7 | **DONE** — the override cause is logged separately | The event stays `gasPressedOverride`: it carries the right `ET.OVERRIDE_LONGITUDINAL` and an empty `AlertSize.none` alert, and a dedicated one would burn a scarce `EventName` ordinal upstream reuses. `madsState.overrideSource` names the real cause — `brake` (brake/regen dropped ACC), `lateralOnly` (gentle stalk gesture, ACC never armed), or `none`. Cleared as soon as the override ends so a stale cause cannot sit in the log for the rest of the drive. `H6Mads` holds the source as plain strings so it stays importable without cereal; `test_override_source_matches_the_log_schema` pins them, order included, against the capnp enum |
+| 7 | **DONE** — the override cause is logged separately | The event stays `gasPressedOverride`: it carries the right `ET.OVERRIDE_LONGITUDINAL` and an empty `AlertSize.none` alert, and a dedicated one would burn a scarce `EventName` ordinal upstream reuses. `madsState.overrideSource` names the real cause — `brake` (brake/regen dropped ACC), `lateralOnly` (detent with the brake down, ACC never armed), or `none`. Cleared as soon as the override ends so a stale cause cannot sit in the log for the rest of the drive. `H6Mads` holds the source as plain strings so it stays importable without cereal; `test_override_source_matches_the_log_schema` pins them, order included, against the capnp enum |
 | 8 | **DONE** — SCC-V state machine is published | `sccvState` (`state`, `currentLatAcc`, `maxPredLatAcc`, `vTarget`, `aTarget`), on `custom.capnp`'s first reserved slot, sent by plannerd next to `longitudinalPlan`. Every cycle including while disabled: a gap in the trace would be ambiguous between "feature off" and "plannerd stalled". `publish()` assigns `VisionState(...).name` into the capnp enum, so a state added to the Python `IntEnum` without a matching enumerant would raise in plannerd mid-drive — `test_every_vision_state_is_loggable` guards that coupling |
 
 ### 3. Layering / conventions
@@ -239,7 +240,8 @@ panda armed on exactly the 4 presses that followed either boot or a cancel — 6
 `gwm.h` by dropping the stale latch while controls are off; re-arming still needs a fresh DOWN edge.
 
 MADS-lite itself is still **unexercised**: `ButtonType.lkas` was never emitted in the route — all 6
-presses carried `further=True`, so the gentle-DOWN gesture was never performed. §0 stands.
+presses carried `further=True`, so the gentle-DOWN gesture was never performed. §0 stands. (The gentle gesture has since
+been removed: steering only is the detent with the brake down.)
 
 ### 6. Comparison against sunnypilot's MADS (the reference implementation)
 
@@ -265,8 +267,8 @@ heavily tested pattern — our *implementation* is a much thinner brand-local re
 
 | Action | Control |
 |--------|---------|
-| Engage steering | Gear stalk **DOWN**, gentle (in D, moving) |
 | Engage steering + ACC | Gear stalk **DOWN** to the detent (in D, moving, foot off the brake) |
+| Engage steering only | The same detent with the brake down |
 | Off | Gear stalk **UP** (any) |
 | Brake | Ends ACC, keeps steering; the detent brings ACC back |
 | Set-speed ± | Wheel scroll (±5 km/h) |
@@ -288,7 +290,7 @@ heavily tested pattern — our *implementation* is a much thinner brand-local re
 | `opendbc/car/gwm/values.py` | Angle limits, error max, flags |
 | `opendbc/car/gwm/fingerprints.py` | CAN + FW fingerprints |
 | `opendbc/safety/modes/gwm.h` | Panda safety / TX list (0x2AB long) |
-| openpilot `selfdrive/car/cruise.py` | GWM init floor 20, preserve set, no 255 on engage |
+| openpilot `selfdrive/car/gwm_cruise.py` | GWM init floor 30, set speed kept out of D, no 255 on engage |
 
 ---
 

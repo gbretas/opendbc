@@ -92,7 +92,7 @@ class CarInterface(CarInterfaceBase):
         for address, dat, src in msgs:
           if address == 0x147 and src == 0:
             CS.eps_stock_raw = bytes(dat)
-          # Camera ACC (0x2AB) on cam bus — re-TX to main with openpilot set speed (cluster display)
+          # Camera ACC (0x2AB) on cam bus, re-TXed to main for the cluster (create_acc_cluster_mk4)
           if address == 0x2AB and src == 2:
             CS.acc_stock_raw = bytes(dat)
           # ACC_CMD / LATERAL_STATE: keep raw camera frames so packer cannot zero unmodeled
@@ -186,10 +186,10 @@ class CarInterface(CarInterfaceBase):
       ret.steerActuatorDelay = 0.28
       # MK4 owns its own cruise loop: openpilot manages engagement + set-speed from the wheel buttons
       # (carstate buttonEvents). The camera's ACC_SPEED_SELECTION freezes, so carcontroller re-TXes 0x2AB
-      # onto main with VCruiseHelper's set speed for the OEM cluster (create_acc_cluster_mk4).
+      # onto main for the OEM cluster (create_acc_cluster_mk4).
       ret.pcmCruise = False
-      # Tell the panda to arm controls off the gentle-DOWN stalk gesture (0xC7 GEAR_STALK) instead of the
-      # FURTHER_DOWN-only msg 161 bit47 — matches the engage source in carstate so the two gates stay in sync.
+      # Tell the panda to arm controls off the DOWN detent of the stalk (0xC7 GEAR_STALK) instead of msg 161
+      # bit47, the engage source in carstate (whose rules are narrower, see mk4_stalk).
       ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.OP_CRUISE.value
       # Validate the 14-bit angle command in the panda (lateral accel/jerk limits via the vehicle model)
       ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.ANGLE_CONTROL.value

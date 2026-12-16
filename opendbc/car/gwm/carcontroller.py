@@ -32,13 +32,6 @@ MK4_HANDS_ON_ANGLE_GAIN = 8    # extra spoofed torque per deg of |apply_angle| (
 # MK4 lat_active (driver override hold, wheel handed back near center): see mk4_lat_latch.py
 # MK4 HUD: below this speed controlsd drops latActive (standstill), but the LKAS icon stays on while engaged.
 MK4_HUD_STANDSTILL_SPEED = 0.5  # m/s (controlsd standstill gate is 0.3)
-# Cluster follow dashes from the driving personality (True) or the camera's own (False, ICC icon test).
-MK4_CLUSTER_PERSONALITY_DASHES = False
-# ICC on: re-TX the camera's 0x2AB untouched (test). Every 0x2AB ends in a freshness counter + 48-bit MAC
-# (b56..63) we cannot recompute; if the cluster verifies it, any edited frame is dropped. The icon/Vmax went
-# missing exactly in the sessions where none of our engaged frames matched the camera byte-for-byte (1c8/1c9
-# forced dashes; 1d4 36:36 sent 83 vs camera 82; 1e6 43:04/62:26 sent 20/40 vs camera 30/45).
-MK4_CLUSTER_PASSTHROUGH = True
 # The cluster shows the camera's own set speed (0x2AB b22), which moves 5 km/h per wheel scroll click (route 1e8:
 # 50->55->60->65; off-grid values go to the next multiple of 5). When openpilot raises its set speed on its own
 # (gas-pedal release), inject UP clicks (0x254, one frame each, as a real click) to the camera until it catches up.
@@ -95,10 +88,6 @@ class CarController(CarControllerBase):
     self.steer_cmd_active_last = False
     self.regen_brake = False       # MK4: hysteretic REGEN state latch (BRAKE_GAS_STATE only; see MK4_REGEN_*)
     self.brake_mode = False        # MK4: last BRAKE_OR_GAS_REQ was brake (anti-dither; see MK4_BRAKE_*)
-    # OEM cluster (0x2AB): latch last good set-speed + follow dashes so the Vmax icon stays solid
-    # while engaged (OEM: icon always on when ACC active). Avoid thrashing distance every frame.
-    self.acc_cluster_set_kph: float | None = None
-    self.acc_cluster_follow: int | None = None
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for the MADS brake-cancel grace
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
@@ -168,47 +157,13 @@ class CarController(CarControllerBase):
     self.enabled_prev = CC.enabled
     self.long_active_prev = CC.longActive
 
-  def acc_cluster_args(self, CC, v_ego: float) -> dict:
-    """Arguments for create_acc_cluster_mk4: ICC on (set speed + dashes) while ACC is engaged, gas
-    override included; otherwise hide the ICC icon instead of the camera's stale 'available' set speed."""
-    hud = CC.hudControl
-    set_kph = None
-    follow = None
-    cruise_active = bool(CC.longActive or self.acc_gas_override)
-    if cruise_active:
-      raw = float(hud.setSpeed) * CV.MS_TO_KPH if hud.speedVisible else 0.0
-      if 0.0 < raw < 200.0:
-        self.acc_cluster_set_kph = raw
-      # Hold last good set while engaged even if one frame publishes 255/unset
-      set_kph = self.acc_cluster_set_kph
-      if set_kph is None and v_ego > 0.5:
-        # First-engage race before VCruiseHelper init: show vEgo floor 20 like cruise.py
-        set_kph = float(np.clip(v_ego * CV.MS_TO_KPH, 30.0, 145.0))  # the camera's floor
-        self.acc_cluster_set_kph = set_kph
-      # Follow dashes: map personality 1..3 -> OEM wire 1..4 (the cluster shows only 3 dashes); only update latch on change.
-      # Default to 3 if HUD has not published bars yet — OEM dist 0 = "disabled" (no ICC icon).
-      # Test (routes 1c8/1c9): the cluster drew the ICC icon only on camera frames with 2-3 dashes and never
-      # on ours, which always had 1 (personality 1 bar). Keep the camera's own dashes while engaged.
-      if MK4_CLUSTER_PERSONALITY_DASHES:
-        if hud.leadDistanceBars > 0:
-          new_follow = 4 if hud.leadDistanceBars >= 3 else int(hud.leadDistanceBars)
-          if self.acc_cluster_follow is None or new_follow != self.acc_cluster_follow:
-            self.acc_cluster_follow = new_follow
-        if self.acc_cluster_follow is None:
-          self.acc_cluster_follow = 3
-        follow = self.acc_cluster_follow
-    else:
-      self.acc_cluster_set_kph = None
-      self.acc_cluster_follow = None
+  def acc_cluster_args(self, CC) -> dict:
+    """Arguments for create_acc_cluster_mk4: the camera's frame as is while ACC is engaged, gas override included;
+    otherwise the ICC icon hidden and the quiet-cancel masks."""
     return dict(
-      passthrough=cruise_active and MK4_CLUSTER_PASSTHROUGH,
-      set_speed_kph=set_kph,
-      follow_dashes=follow,
-      cruise_active=cruise_active,
+      active=bool(CC.longActive or self.acc_gas_override),
       cancel_demote=self.cancel_demote_frames > 0,
       hide_exit_chime=self.exit_chime_frames > 0,
-      # Also during the quiet-cancel grace, so a cancel is one cluster change (0x1a -> 0x12 without dashes).
-      hide_icc=not cruise_active,
     )
 
   # card.py publishes why steering is held off (gwmLatState) from these
@@ -472,14 +427,12 @@ class CarController(CarControllerBase):
         lkas_standby=self.is_mk4 and self.lkas_standby_frames > 0,
       ))
 
-    # MK4 OP_CRUISE: re-TX camera ACC (0x2AB) onto main with openpilot set speed so the Haval
-    # cluster tracks VCruiseHelper. Match OEM camera rate (~10 Hz; panda RX check 10U).
-    # Always re-TX while we hold the relay slot. While engaged: keep set-speed + CRUISE activated
-    # latched (OEM keeps the Vmax icon solid whenever ACC is on — intermittent chrome was from
-    # frozen camera state + thrashing distance on every personality tick).
+    # MK4 OP_CRUISE: re-TX the camera's ACC (0x2AB) onto main, which the panda blocks (relay slot), at the camera's
+    # ~10 Hz (panda RX check 10U): as is while ACC is engaged, masked otherwise (create_acc_cluster_mk4). The cluster
+    # follows openpilot's set speed through the camera's own, clicked up to it (speed_sync_click).
     if self.frame % 10 == 0:  # 10 Hz
       if self.is_mk4 and self.CP.openpilotLongitudinalControl and CS.acc_stock_raw is not None:
-        can_sends.append(gwmcan.create_acc_cluster_mk4(self.CAN, CS.acc_stock_raw, **self.acc_cluster_args(CC, CS.out.vEgo)))
+        can_sends.append(gwmcan.create_acc_cluster_mk4(self.CAN, CS.acc_stock_raw, **self.acc_cluster_args(CC)))
     if self.is_mk4 and self.CP.openpilotLongitudinalControl and CS.acc_stock_raw is not None:
       if self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):
         can_sends.append(gwmcan.create_speed_up_click_mk4(self.CAN))

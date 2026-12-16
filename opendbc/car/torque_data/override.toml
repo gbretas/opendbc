@@ -26,6 +26,9 @@ legend = ["LAT_ACCEL_FACTOR", "MAX_LAT_ACCEL_MEASURED", "FRICTION"]
 "TESLA_MODEL_Y" = [nan, 2.5, nan]
 "TESLA_MODEL_X" = [nan, 2.5, nan]
 
+# GWM Haval H6 MK4 steers by angle (the MK3 is torque, params.toml)
+"GWM_HAVAL_H6_MK4" = [nan, 2.03, nan]
+
 # Guess
 "VOLKSWAGEN_ID4_MK1" = [nan, 2.5, nan]
 "VOLKSWAGEN_ID4_MK2" = [nan, 2.5, nan]

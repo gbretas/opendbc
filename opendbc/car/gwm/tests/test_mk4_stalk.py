@@ -2,7 +2,8 @@ import unittest
 
 from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
 
-GENTLE, DETENT, REST, UP = (True, False, False), (True, True, False), (False, False, False), (False, False, True)
+# (STALK_DOWN, GEAR_STALK_POSITION, STALK_UP) as the lever sends them
+GENTLE, DETENT, REST, UP = (True, 0x4B, False), (True, 0x5A, False), (False, 0x0F, False), (False, 0x2D, True)
 
 
 class TestMk4StalkGestures(unittest.TestCase):
@@ -29,10 +30,14 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertIsNone(self.step(DETENT))
     self.assertEqual("acc", self.step(GENTLE, DETENT))  # back to gentle and on to the detent again, still held
 
-  def test_further_without_down_is_no_detent(self):
-    # STALK_FURTHER is set by FURTHER_UP (the cancel) too: only DOWN + FURTHER is the detent, as in the panda
-    self.step(GENTLE)
-    self.assertIsNone(self.step((False, True, False)))
+  def test_only_the_exact_detent_byte_is_a_detent(self):
+    # Astra: 0xC7 has no checksum or counter, so DOWN and FURTHER without their complements (0x5B, 0x7A, ...) or
+    # FURTHER_UP (0x3C) are no detent, as in the panda
+    for position in range(256):
+      with self.subTest(position=hex(position)):
+        self.setUp()
+        self.step(GENTLE)
+        self.assertEqual("acc" if position == 0x5A else None, self.step((bool(position & 0x40), position, False)))
 
   def test_a_gentle_pull_after_a_detent_changes_nothing(self):
     self.assertEqual("acc", self.step(DETENT, REST, GENTLE, REST))
@@ -54,10 +59,10 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertIsNone(self.step(REST))
 
   def test_up_with_down_is_a_cancel_not_a_gesture(self):
-    self.assertIsNone(self.step((True, True, True), cancel=True))
+    self.assertIsNone(self.step((True, 0x7A, True), cancel=True))
     self.assertIsNone(self.step(REST))
     # as in the panda, the DOWN of that frame is no DOWN at all: the next DOWN is a fresh pull
-    self.step((True, False, True), cancel=True)
+    self.step((True, 0x6B, True), cancel=True)
     self.step(GENTLE)
     self.assertEqual("acc", self.step(DETENT))
 
@@ -76,14 +81,20 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.step(GENTLE)
     self.assertIsNone(self.step(DETENT, gear_d=False))
 
-  def test_a_pull_begun_at_a_stop_counts_for_nothing(self):
-    # car_events lets steering engage with a foot on the brake only because no gesture fires below 0.5 m/s
+  def test_a_pull_with_a_step_at_a_stop_counts_for_nothing(self):
+    # car_events lets steering engage with a foot on the brake only because no gesture fires below 0.5 m/s: a stop
+    # at the start of the pull, at its detent (Astra: [G][V0][F][R]) or in between voids it
     self.step(GENTLE, moving=False)
     self.assertIsNone(self.step(DETENT))
     self.assertIsNone(self.step(REST))
-    self.step(GENTLE, moving=False)
+    self.step(GENTLE)
+    self.assertIsNone(self.step(DETENT, moving=False))
     self.assertIsNone(self.step(REST))
-    self.assertEqual("acc", self.step(DETENT, moving=True))  # a fresh pull while moving
+    self.step(GENTLE)
+    self.step(GENTLE, moving=False)
+    self.assertIsNone(self.step(DETENT))
+    self.step(REST)
+    self.assertEqual("acc", self.step(GENTLE, DETENT))  # a fresh pull, moving throughout
 
   def test_an_event_keeps_its_own_pull_eligibility(self):
     # Astra / Neon / Terra T18: a fresh DOWN later in the step must not validate an earlier pull's event

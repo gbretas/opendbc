@@ -335,61 +335,33 @@ def create_speed_up_click_mk4(CAN: CanBus):
   return 0x254, bytes([0, 0, 0x10, 0, 0, 0, 0, 0]), CAN.camera
 
 
-def create_acc_cluster_mk4(CAN: CanBus, acc_stock_raw: bytes, set_speed_kph: float | None = None,
-                          follow_dashes: int | None = None, cruise_active: bool = False,
-                          cancel_demote: bool = False, hide_exit_chime: bool = False, hide_icc: bool = False,
-                          passthrough: bool = False):
-  """Re-TX camera ACC (0x2AB) onto the main bus with openpilot's set speed for the OEM cluster.
+def create_acc_cluster_mk4(CAN: CanBus, acc_stock_raw: bytes, active: bool = False, cancel_demote: bool = False,
+                          hide_exit_chime: bool = False):
+  """Re-TX the camera's ACC (0x2AB) onto the main bus for the OEM cluster (the panda blocks the camera's own frame).
 
-  Under OP_CRUISE the stock camera freezes ACC_SPEED_SELECTION, so the Haval dash never tracks
-  openpilot's VCruiseHelper. We block the camera's 0x2AB from being forwarded (panda check_relay)
-  and re-transmit the latest camera frame with:
-    byte22 = ACC_SPEED_SELECTION (kph, factor 1)
-    byte21 low 3 bits = CAR_DISTANCE_SELECTION (wire 1..4; the cluster shows only 3 dashes; 0 = disabled / no ICC)
-    byte18 CRUISE_STATE_2 + chrome bits when cruise_active
-    byte16 = CRC1 = crc8(bytes[17:24], xor=0x40)  — verified 600/600 frames, route 00000008
+  While ACC is engaged (gas override included) the camera's frame goes byte-for-byte. It ends in a freshness counter
+  and a 48-bit MAC (b56..63) we cannot recompute, and the cluster drew the ICC icon / Vmax only in the sessions where
+  our engaged frames matched the camera's (routes 1c8/1c9/1d4/1e6). Whether the cluster really checks the MAC is not
+  proven (route 1b5: an edited frame did silence the exit alarm); passing the frame through is the simple choice.
 
-  OEM cluster Vmax + ICC chrome (acc_probe / route 0a, 500+ stock activated frames):
-    b18 is always 0x1a when activated (state=3 at bits 3-5 plus constant 0x02), never packer's
-    bare 0x18. Only forcing CRUISE_STATE_2 left intermittent/missing icons when the camera
-    freeze dropped 0x02 or distance went to 0 ("disabled").
-    b21 always has bit5 (0x20) set on stock ACC-UI frames (0x21/0x61/…); low 3 bits = dashes.
-    b17 0x80 = lead detected (== b19 != 0 on every camera frame), not Vmax chrome; left alone.
-
-  When set_speed_kph is None the speed field is left as in the camera frame (still re-TX for
-  the relay slot). Follow-dashes None leaves the stock distance field untouched unless
-  cruise_active requires a non-zero dash for ICC.
+  Otherwise (openpilot off or steering only) the frame is masked, with its CRC1 (byte16 = crc8(bytes[17:24], xor=0x40),
+  600/600 frames, route 00000008) recomputed:
+    b21 low 3 bits (dashes) = 0: OEM "disabled", no ICC icon (the camera keeps reporting "available" with a frozen
+      set speed, which the cluster draws as ICC on); the state byte is left alone, so nothing new chimes.
+    cancel_demote: b18 0x0a -> 0x12, see CarController.update_quiet_cancel.
+    hide_exit_chime: b17 0x04 cleared, see CarController.update_quiet_cancel.
   """
-  if passthrough:
-    # the camera frame byte-for-byte (MAC in b56..63 stays valid), see MK4_CLUSTER_PASSTHROUGH
+  if active:
     return 0x2AB, bytes(acc_stock_raw), CAN.main
   b = bytearray(acc_stock_raw)
-  if set_speed_kph is not None:
-    b[22] = int(round(float(np.clip(set_speed_kph, 0.0, 255.0)))) & 0xFF
-  if follow_dashes is not None:
-    dashes = int(np.clip(follow_dashes, 1, 4))  # 0 = OEM "disabled" (hides ICC)
-    b[21] = (b[21] & ~0x07) | (dashes & 0x07)
-  if cruise_active:
-    # Exact stock activated pattern (not only state nibble): 0x1a on every eng frame in logs.
-    b[18] = (b[18] & ~0x3F) | 0x1A
-    # ICC / follow UI: never leave dashes at 0; keep stock 0x20 chrome bit.
-    dist = b[21] & 0x07
-    if dist == 0:
-      dist = 1
-    b[21] = (b[21] & ~0x07) | dist | 0x20
-  elif cancel_demote:
+  if cancel_demote:
     # Quiet-cancel grace (~2 s after disengage): the camera steps 0x1a -> 0x0a (~0.1 s) -> 0x12
     # (~1.7 s) and the cluster dual-beeps — one beep per transition (routes 1f/20, identical with
     # or without blinker). Overwrite the standby step and land directly on the camera's final
-    # state 2 so the cluster sees a single activated->0x12 transition. The reverted soft demote
-    # (52bcb3fc) never reached the wire: it only patched while CC.enabled, which had already
-    # dropped at cancel time.
+    # state 2 so the cluster sees a single activated->0x12 transition.
     b[18] = (b[18] & ~0x3F) | 0x12
-  if hide_icc and not cruise_active:
-    # ACC off: the camera keeps reporting "available" with a frozen set speed, which the cluster draws as
-    # ICC on. Dashes 0 = OEM "disabled" (no ICC icon); the state byte is left alone so nothing new chimes.
-    b[21] &= ~0x07
-  if hide_exit_chime and not cruise_active:
+  b[21] &= ~0x07
+  if hide_exit_chime:
     # b17 0x04 = camera's "ACC exited" notice; the cluster chimes on it (see CarController.update_quiet_cancel)
     b[17] &= ~0x04
   b[16] = checksum(bytes(b[17:24]), 0x40)

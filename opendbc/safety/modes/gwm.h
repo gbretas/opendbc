@@ -14,6 +14,9 @@
 #define GWM_BLIND_SPOT          0x16FU
 #define GWM_HUD                 0x23DU
 #define GWM_GEAR_STALK          0xC7U  // RX, MK4 op-cruise: DOWN detent lever gesture (arms controls)
+// GEAR_STALK_POSITION (byte 1) of the DOWN detent; the lever's bits come with their complements (DOWN and FURTHER set,
+// UP clear). 0xC7 has no checksum or counter, so any other byte is no detent (as carstate's MK4_STALK_DETENT)
+#define GWM_GEAR_STALK_DETENT   0x5AU
 #define GWM_GAS_PEDAL           0xB5U  // RX, MK4: driver gas pedal (GAS_PEDAL_USER); 0x60 GAS_POSITION stays 0 on MK4
 #define GWM_WHEEL_ACC_BUTTONS   0x254U // TX to CAMERA, MK4: wheel-scroll UP click so the camera set speed follows openpilot
 
@@ -29,14 +32,14 @@
 // Runtime state (safety, zeroed on every mode change):
 //   gwm_long_blocked   MK4 op-cruise: the panda's own ACC authorization, independent of selfdrived (MADS can engage
 //                      steering only, so controls_allowed alone does not mean ACC was asked for). Starts blocked;
-//                      a fresh FURTHER_DOWN detent with the brake up authorizes ACC; every pressed brake frame (MADS
-//                      keeps steering), any stalk UP or 0xA1 cancel and controls dropping (heartbeat, RX, relay)
-//                      revoke it. These rules are deliberately coarse: carstate's (mk4_stalk) are strictly narrower
-//                      (moving, in D, no brake or cancel anywhere in the card step) and read the same frames (same
-//                      length, CRC and counter checks), so nothing here has to be copied into openpilot. Not covered
-//                      (see mk4_stalk): a bad frame or a heartbeat drop ends controls here but not in openpilot, and a
-//                      lost frame; in each, either both layers decide on the same last good values or this side is the
-//                      one refusing ACC.
+//                      every pressed brake frame blocks it (MADS keeps steering), and a fresh DOWN detent enters
+//                      controls and, with the brake up, unblocks it. Controls come back only by a detent, so whatever
+//                      ends them (any stalk UP, a 0xA1 cancel, heartbeat, RX, relay) needs no write here. These rules
+//                      are deliberately coarse: carstate's (mk4_stalk) are strictly narrower (moving, in D, no brake
+//                      or cancel anywhere in the card step) and read the same frames (same length, CRC and counter
+//                      checks), so nothing here has to be copied into openpilot. Not covered (see mk4_stalk): a bad
+//                      frame or a heartbeat drop ends controls here but not in openpilot, and a lost frame; in each,
+//                      either both layers decide on the same last good values or this side is the one refusing ACC.
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 
@@ -164,7 +167,6 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
       // MK4 engages on the GEAR_STALK gestures below; the UP detent's cancel ends everything
       if (cancel_button) {
         exit_controls();
-        safety.gwm_long_blocked = true;
       }
     } else {
       // MK3: enter controls on the rising edge of the FURTHER_DOWN stalk gesture
@@ -185,23 +187,13 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   // Cancel disarms via GWM_ADAS_ACTIVATION above (UP detent) and
   // STALK_UP here (any UP); brake does not (MADS keeps steering, gwm_tx_hook rejects active ACC instead).
   if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
-    // Controls can drop without a cancel (heartbeat, RX check, relay): the ACC authorization goes with them, so a
-    // re-arm by a detent with the brake down is steering only until the next detent.
-    if (!safety.controls_allowed) {
-      safety.gwm_long_blocked = true;
-    }
     // Any stalk UP turns everything off, as in carstate (mk4_stalk_cancel): a light tap sets only STALK_UP, the
     // 0xA1 cancel bit needs the UP detent (route 1b9).
-    // 0xC7 has no checksum or counter: a frame with both UP and DOWN set must disarm, not arm (cancel wins, as on
-    // 0xA1). The real lever never sets both.
     bool stalk_up = GET_BIT(msg, 13U);
-    bool stalk_down = GET_BIT(msg, 14U) && !stalk_up;
-    // STALK_FURTHER alone is not a detent: FURTHER_UP (the cancel) sets it too
-    bool stalk_detent = stalk_down && GET_BIT(msg, 12U);
+    bool stalk_detent = msg->data[1] == GWM_GEAR_STALK_DETENT;
     bool detent_edge = stalk_detent && !safety.gwm_gear_stalk_detent_prev;
     if (stalk_up) {
       exit_controls();
-      safety.gwm_long_blocked = true;
     }
     if (detent_edge) {
       enter_controls();
@@ -317,8 +309,8 @@ static safety_config gwm_init(uint16_t param) {
     {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
   };
 
-  // GWM_CRUISE (0x2AB ACC): MK4 OP_CRUISE re-TXes the camera frame onto main with openpilot set
-  // speed so the OEM cluster tracks VCruiseHelper (stock freezes ACC_SPEED_SELECTION under OP long).
+  // GWM_CRUISE (0x2AB ACC): MK4 OP_CRUISE re-TXes the camera frame onto main for the OEM cluster: untouched while
+  // engaged (its MAC), the follow dashes cleared when not (create_acc_cluster_mk4).
   static const CanMsg GWM_LONG_TX_MSGS[] = {
     {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
     {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera

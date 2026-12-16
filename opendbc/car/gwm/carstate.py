@@ -227,10 +227,10 @@ class CarState(CarStateBase):
       speeds = cp.vl_all["WHEEL_SPEEDS"]
       front_kph = min(cp.vl["WHEEL_SPEEDS"]["FRONT_LEFT_WHEEL_SPEED"], cp.vl["WHEEL_SPEEDS"]["FRONT_RIGHT_WHEEL_SPEED"])
       front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
-      # The step's DOWN gestures, judged fail-closed so that openpilot stays narrower than the panda (see mk4_stalk):
-      # the last one of the step decides, as a fresh press.
+      # The step's stalk frames in bus order, judged fail-closed so that openpilot stays narrower than the panda (see
+      # mk4_stalk): one event per step, from a fresh detent.
       stalk = cp.vl_all["GEAR_STALK"]
-      event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["STALK_FURTHER"], stalk["STALK_UP"], strict=True),
+      event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["GEAR_STALK_POSITION"], stalk["STALK_UP"], strict=True),
                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
                                          cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
