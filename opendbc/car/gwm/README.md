@@ -165,7 +165,7 @@ Feature toggle `SmartCruiseControlVision` now defaults **off**.
 
 **Nothing below is road-validated.** PR #2's test plan is 100% unchecked, so the
 blocker table comes first — the calibration items are unanswerable without route
-data, and the convention items are not worth churn before the behaviour is known
+data, and the convention items are not worth churn before the behavior is known
 good.
 
 Architecture verdict (2026-09-21 review): sound. MADS reuses upstream's
@@ -215,7 +215,7 @@ All three are done; a route now carries everything #1–#5 need. Fork fields liv
 |---|------|-------|
 | 9 | `Params()` read inside `SmartCruiseControlVision.__init__`, polled every 3 s in `plannerd` | Breaks the params → `selfdrived` → cereal convention (cf. `sm['selfdriveState'].experimentalMode`). Move the toggle onto `selfdriveState` |
 | 10 | `mads_h6.py` is named after a car | Upstream names modules by function. Rename to `mads.py` |
-| 11 | Gate is `CP.brand == 'gwm' and not CP.pcmCruise` (`mads_h6.py:15`) | A brand string test. Replace with a `GWMFlags.MADS_LITE` bit in `values.py`, matching how other brands gate behaviour — otherwise a future GWM with OP cruise silently inherits MADS |
+| 11 | Gate is `CP.brand == 'gwm' and not CP.pcmCruise` (`mads_h6.py:15`) | A brand string test. Replace with a `GWMFlags.MADS_LITE` bit in `values.py`, matching how other brands gate behavior — otherwise a future GWM with OP cruise silently inherits MADS |
 | 12 | Toggle default | Now `"0"` in `params_keys.h`. Revisit only after §0 passes |
 
 ### 4. Reproducibility
@@ -252,12 +252,12 @@ heavily tested pattern — our *implementation* is a much thinner brand-local re
 
 | # | Divergence | Reference | Ours | Priority |
 |---|------------|-----------|------|----------|
-| 14 | No separate panda-side lateral arming | `controls_allowed_lateral` is its own global with its own heartbeat (`heartbeat_engaged_mads`, 3-mismatch timeout) and its own disengage-reason bitmask | One `controls_allowed` for both axes; brake made non-disarming via `disengage_on_brake = false`, with `gwm_tx_hook` rejecting active long from a brake until the next detent (`gwm_long_blocked`, 2026-11) | Medium — same observable behaviour, but the long block is a per-message check instead of a property of the arming state |
+| 14 | No separate panda-side lateral arming | `controls_allowed_lateral` is its own global with its own heartbeat (`heartbeat_engaged_mads`, 3-mismatch timeout) and its own disengage-reason bitmask | One `controls_allowed` for both axes; brake made non-disarming via `disengage_on_brake = false`, with `gwm_tx_hook` rejecting active long from a brake until the next detent (`gwm_long_blocked`, 2026-11) | Medium — same observable behavior, but the long block is a per-message check instead of a property of the arming state |
 | 15 | Lateral controls-mismatch threshold | `ModularAssistiveDrivingSystem.data_sample()` counts `not ps.controlsAllowedLateral` while active and raises `controlsMismatchLateral` after 200 samples (2 s) | **DONE.** `H6Mads.data_sample()` counts frames where no non-silent panda allows controls while MADS is engaged and trips at 50 (0.5 s), feeding the existing `EventName.controlsMismatch`. Correction to the first draft of this row: selfdrived was never blind to this — it already raises `controlsMismatch` at `mismatch_counter >= 200`. §5 was silent because the engage lasted 1.4 s (140 frames), not because the check was missing. MADS-lite arms the panda off a gesture the panda edge-detects itself, so the layers can disagree from frame one and 2 s is too slow; 0.5 s clears the 10 Hz `pandaStates` socket skew with margin | done |
 | 16 | No `ALTERNATIVE_EXPERIENCE` flag; brake mode hardcoded | `ALT_EXP_ENABLE_MADS` (1024) + `MADS_DISENGAGE_LATERAL_ON_BRAKE` (2048) / `MADS_PAUSE_LATERAL_ON_BRAKE` (4096); three driver-selectable modes | `CP.brand == 'gwm' and not CP.pcmCruise`, fixed at REMAIN_ACTIVE | Low — same as item 11, but note the flag route is the portable one |
 | 17 | Latched `acc_main_on` vs explicit edge tracking | Never latches a "main on" bool: `BinaryStateTracking` records rising/falling edges of acc_main / MADS button / `op_controls_allowed`, re-requests on a rising edge, and `mads_exit_controls()` always clears the pending request. It even enumerates `MADS_DISENGAGE_REASON_HEARTBEAT_ENGAGED_MISMATCH` — our exact bug | latch + `pcm_cruise_check()` rising edge, now with the stale latch dropped while controls are off | Medium — the fix closes the hole; adopting the edge-tracking shape would make it structural |
-| 18 | No MADS state in cereal | Dedicated `custom.ModularAssistiveDrivingSystem` struct and its own state machine with a real `State.paused` | reuses upstream `State.overriding` + `ET.OVERRIDE_LONGITUDINAL` | Low — the reuse is the right call for a "lite" port, but it is why MADS state is invisible in logs (cf. item 8) |
-| 19 | Test coverage | ~35 shared cases in `opendbc/safety/tests/mads_common.py`, run against all 7 brands | 9 cases in `TestGwmOpCruiseSafety`, plus the brake-latch / MK4-gas cases in `TestGwmMk4AngleSafety` | Medium — the reference suite's brake-pressed-engage, heartbeat-threshold and lateral/longitudinal-split cases have no analogue here |
+| 18 | No MADS state in cereal | Dedicated `custom.ModularAssistiveDrivingSystem` struct and its own state machine with a real `State.paused` | reuses upstream `State.overriding` + `ET.OVERRIDE_LONGITUDINAL` | Low — the reuse is the right call for a minimal port, but it is why MADS state is invisible in logs (cf. item 8) |
+| 19 | Test coverage | ~35 shared cases in `opendbc/safety/tests/mads_common.py`, run against all 7 brands | 9 cases in `TestGwmOpCruiseSafety`, plus the brake-latch / MK4-gas cases in `TestGwmMk4AngleSafety` | Medium — the reference suite's brake-pressed-engage, heartbeat-threshold and lateral/longitudinal-split cases have no counterpart here |
 
 ---
 

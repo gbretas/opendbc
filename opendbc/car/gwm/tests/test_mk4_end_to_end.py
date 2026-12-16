@@ -64,12 +64,12 @@ class TestMk4EndToEnd(unittest.TestCase):
     # the dash (3) differs from the personality (1), so this same step also appends a gap-adjust pulse
     self.CI.current_personality = 1
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
-    self.assertIn((BT.cancel, True), self._events(ret))
-    self.assertIn((BT.gapAdjustCruise, True), self._events(ret))
+    self.assertTrue((BT.cancel, True) in self._events(ret))
+    self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
 
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
-    self.assertIn((BT.cancel, True), self._events(ret))
+    self.assertTrue((BT.cancel, True) in self._events(ret))
 
   def test_no_personality_pulses_without_openpilot_long(self):
     self._ci(alpha_long=False)
@@ -87,10 +87,10 @@ class TestMk4EndToEnd(unittest.TestCase):
 
   def _drive(self, kph, tq=0., angle=0., n=1):
     """n card steps at kph with driver torque tq; openpilot asks to steer at `angle`. Returns lat_active_out per step."""
-    ws = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    wheel_speeds = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     out = []
     for _ in range(n):
-      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, ws))
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, wheel_speeds))
       self._apply(lat_active=True, angle=angle)
       out.append(cast(CarController, self.CI.CC).lat_active_out)
     return out
@@ -104,10 +104,10 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue(self._drive(100., tq=70., n=150)[-1])          # openpilot agrees with the wheel: hold runs out
 
   def test_lane_change_nudge_starts_the_change_and_keeps_openpilot_steering(self):
-    ws = {f"{s}_WHEEL_SPEED": 80. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    wheel_speeds = {f"{s}_WHEEL_SPEED": 80. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
 
     def step(tq, blink, lc):
-      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, ws),
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, wheel_speeds),
                          ("LIGHTS", 0, {"LEFT_TURN_SIGNAL": int(blink)}))
       self._apply(lat_active=True, left_blinker=lc)
       return ret

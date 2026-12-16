@@ -343,7 +343,7 @@ typedef struct {
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
 
-  // the brake / regen does not exit controls (generic_rx_checks); zeroed on mode change = stock behaviour
+  // the brake / regen does not exit controls (generic_rx_checks); zeroed on mode change = stock behavior
   bool brake_keeps_controls;
 
   bool gwm_long_blocked;

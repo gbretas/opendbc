@@ -70,7 +70,7 @@ class TestMk4Stalk(unittest.TestCase):
   def test_latch_decided_at_press_edge_survives_the_hold(self):
     # The latch is evaluated once, on the gesture's rising edge, and deliberately NOT re-checked
     # while the stalk is held: the engagement decision was legitimate when the driver made it.
-    # Pinning this so a later change to the hold behaviour is a conscious one.
+    # Pinning this so a later change to the hold behavior is a conscious one.
     engage, _, latch, fired = _step(True, True, gear_d=True, v_ego=10.0)
     self.assertTrue(latch)
     self.assertEqual(engage, 1)
