@@ -88,7 +88,7 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.738, steerRatio=17.416),
   )
   GWM_HAVAL_H6_MK4 = GWMPlatformConfig(
-    [GWMCarDocs("Haval H6 2024-26")],
+    [GWMCarDocs("Haval H6 2026")],
     CarSpecs(wheelbase=2.738, steerRatio=18.0, centerToFrontRatio=0.420),
     dbc_dict={Bus.pt: 'gwm_haval_h6_mk4_generated'},
   )
