@@ -32,8 +32,10 @@
 //                      a fresh FURTHER_DOWN detent with the brake up authorizes ACC; every pressed brake frame (MADS
 //                      keeps steering), any stalk UP or 0xA1 cancel and controls dropping (heartbeat, RX, relay)
 //                      revoke it. These rules are deliberately coarse: carstate's (mk4_stalk) are strictly narrower
-//                      (moving, in D, no brake or cancel anywhere in the card step), so openpilot never has ACC that
-//                      this blocks, and nothing here has to be copied into openpilot.
+//                      (moving, in D, no brake or cancel anywhere in the card step) and read the same frames (same
+//                      length and CRC checks), so nothing here has to be copied into openpilot. Not covered (see
+//                      mk4_stalk): a bad frame or a heartbeat drop ends controls here but not in openpilot, and a lost
+//                      frame; each ends with this side refusing ACC openpilot shows (controlsMismatch), never the reverse.
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 
@@ -152,12 +154,6 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
       update_sample(&safety.angle_meas, angle_meas_new);
     }
 
-    bool cruise_button = GET_BIT(msg, 47U);
-    // enter controls on the rising edge of the FURTHER_DOWN stalk gesture (MK3 / non-op-cruise only;
-    // MK4 op-cruise arms off the gentle-DOWN gesture on GWM_GEAR_STALK below)
-    if (!safety_setup.gwm_op_cruise && cruise_button && (safety.cruise_button_prev == 0U)) {
-      safety.acc_main_on = true;
-    }
     // Cancel (UP / lateral button) always disarms. Brake disarms stock/MK3 cruise only.
     // MK4 OP_CRUISE: generic_rx_checks also skips brake (brake_keeps_controls) so controls_allowed survives the
     // pedal. gwm_tx_hook rejects active long from the brake until the next detent (gwm_long_blocked). If selfdrived
@@ -170,12 +166,17 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
         safety.gwm_long_blocked = true;
       }
     } else {
+      // MK3: enter controls on the rising edge of the FURTHER_DOWN stalk gesture
+      bool cruise_button = GET_BIT(msg, 47U);
+      if (cruise_button && (safety.cruise_button_prev == 0U)) {
+        safety.acc_main_on = true;
+      }
       if (cancel_button || safety.brake_pressed) {
         safety.acc_main_on = false;
       }
       pcm_cruise_check(safety.acc_main_on);
+      safety.cruise_button_prev = cruise_button ? 1U : 0U;
     }
-    safety.cruise_button_prev = cruise_button ? 1U : 0U;
   }
 
   // MK4 op-cruise: every fresh DOWN or detent of the gear stalk enters controls (resetting the heartbeat count), and a

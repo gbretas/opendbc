@@ -46,7 +46,7 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.step(REST)
     self.step(GENTLE)
     self.assertIsNone(self.step(GENTLE, cancel=True))
-    self.assertIsNone(self.step(DETENT))  # the panda dropped controls on the cancel: this pull is over
+    self.assertIsNone(self.step(DETENT))  # a canceled pull is over: carstate's rule (the panda re-arms on this edge)
     self.assertIsNone(self.step(REST))
 
   def test_up_with_down_is_a_cancel_not_a_gesture(self):
@@ -80,6 +80,25 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.step(GENTLE, moving=False)
     self.assertIsNone(self.step(REST))
     self.assertEqual("acc", self.step(DETENT, moving=True))  # a fresh pull while moving
+
+  def test_an_event_keeps_its_own_pull_eligibility(self):
+    # Astra / Neon / Terra T18: a fresh DOWN later in the step must not validate an earlier pull's event
+    for void in ({"moving": False}, {"gear_d": False}, {"cancel": True}):
+      with self.subTest(void=void):
+        self.setUp()
+        self.step(GENTLE, **void)
+        self.assertIsNone(self.step(DETENT, REST, GENTLE))
+        self.assertEqual("lat", self.step(REST))  # the later pull is a valid one of its own
+
+  def test_a_lever_or_brake_already_down_at_the_first_step_is_no_fresh_press(self):
+    # Neon: before the first frame nothing is known, so a detent held from the start is no fresh detent, and the brake
+    # may have been down at the end of the step before
+    self.g = Mk4StalkGestures()
+    self.assertIsNone(self.step(DETENT))
+    self.assertIsNone(self.step(REST))
+    self.assertEqual("acc", self.step(DETENT))
+    self.g = Mk4StalkGestures()
+    self.assertEqual("lat", self.step(REST, DETENT))
 
   def test_up_alone_releases_the_pull_without_a_gesture(self):
     # an UP frame ends DOWN: the release is in a cancel step, so nothing

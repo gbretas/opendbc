@@ -68,8 +68,8 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
 
   def test_a_gentle_down_drained_with_its_release_is_not_lost(self):
-    # Astra / Terra review: card drains a press and its release in one step; the panda sees both (and drops ACC on a
-    # gentle release while moving), so carstate must emit the lkas button too
+    # Astra / Terra review: card drains a press and its release in one step; carstate must still emit the lkas button
+    # (the gentle release is carstate's rule only: the panda keeps its coarse ACC permission)
     wheel_speeds = {f"{s}_WHEEL_SPEED": 50. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     drive = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
@@ -96,7 +96,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.cancel, True) in events)
 
   def test_the_last_gesture_of_a_drained_step_decides(self):
-    # Terra T7: a detent then a gentle DOWN in one drain: the panda ends lat-only, so carstate emits lkas, not setCruise
+    # Terra T7: a detent then a gentle DOWN in one drain: the last gesture decides, so carstate emits lkas, not setCruise
     car = self._moving_in_d()
     events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}),
                                        ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {})))
@@ -152,16 +152,97 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.lkas, True) in events)
     self.assertFalse((BT.setCruise, True) in events)
 
+  def _raw(self, *frames):
+    """One card step of raw (address, bytes, bus) frames, for ones the packer cannot make (wrong length, bad CRC)."""
+    self.t += 10_000_000
+    return self.CI.update([(self.t, list(frames))])
+
+  def _packed(self, name, values):
+    return self.packer.make_can_msg(name, 0, values)
+
   def test_a_frame_of_the_wrong_length_is_ignored(self):
-    # Terra T17 / Fable: the panda ignores a stalk, brake or cancel frame of another length, so carstate must too (the
-    # CANParser reads it): a short 0xC7 with the detent bits engages nothing, one with UP cancels nothing
+    # Terra T17 / Fable / Astra / Neon: the panda ignores a frame of another length than the DBC's, so carstate must too
+    # (the CANParser reads it): a short or long 0xC7 with the detent bits engages nothing, one with UP cancels nothing
     car = self._moving_in_d()
     self._update(*car)
-    for bits in (0x50, 0x20):  # DOWN + FURTHER, UP (byte 1)
-      self.t += 10_000_000
-      frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
-      ret = self.CI.update([(self.t, [*frames, (0xC7, bytes([0, bits, 0, 0]), 0)])])
-      self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas, BT.cancel)])
+    for length in (4, 16):
+      for bits in (0x50, 0x20):  # DOWN + FURTHER, UP (byte 1)
+        frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
+        stalk = bytes([0, bits]) + bytes(length - 2)
+        ret = self._raw(*frames, (0xC7, stalk, 0))
+        self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas, BT.cancel)], (length, bits))
+    # a short 0xA1 with the cancel bit cancels nothing; a short 0x120 / 0xB5 releasing the pedal does not release it
+    cancel = self._packed("STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": 1})[1]
+    self.assertFalse(any(t == BT.cancel for t, _ in self._events(self._raw((0xA1, cancel[:4], 0)))))
+    self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 20}))
+    ret = self._raw((0x120, bytes(8), 0), (0xB5, bytes(8), 0))
+    self.assertTrue(ret.brakePressed)
+    self.assertTrue(ret.gasPressed)
+
+  def _stopped_in_d(self):
+    stopped = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 0. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}),
+               ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}))
+    for _ in range(3):
+      self._update(*stopped, ("GEAR_STALK", 0, {}))
+    return stopped
+
+  def test_a_speed_frame_of_the_wrong_length_or_crc_does_not_make_the_car_move(self):
+    # Astra / Terra T17: the panda drops a 0x13B of another length or with a bad CRC; carstate must not read it as moving
+    self._stopped_in_d()
+    moving = self._packed("WHEEL_SPEEDS", {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
+    detent = self._packed("GEAR_STALK", {"STALK_DOWN": 1, "STALK_FURTHER": 1})
+    for bad in ((moving[0], moving[1][:8], 0), (moving[0], bytes([moving[1][0] ^ 1]) + moving[1][1:], 0)):
+      events = []
+      for stalk in (detent, self._packed("GEAR_STALK", {})):
+        ret = self._raw(bad, stalk)
+        self.assertEqual(0., ret.vEgoRaw)
+        events += self._events(ret)
+      self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+
+  def test_a_pull_begun_as_the_car_starts_moving_counts_for_nothing(self):
+    # Astra: moving must hold at the end of the last step too, not only at the end of the pull's first step
+    self._stopped_in_d()
+    moving = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
+    events = self._events(self._update(("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), moving))
+    events += self._events(self._update(moving, ("GEAR_STALK", 0, {})))
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+    events = self._events(self._update(moving, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    self.assertTrue((BT.setCruise, True) in events)  # moving in both steps: a fresh detent engages
+
+  def test_neutral_drained_between_two_drive_frames_voids_the_pull(self):
+    # Astra / Terra T13: N and back to D in one step is a shift; the gear gate reads every DRIVE_GEAR frame of the step
+    car = self._moving_in_d()
+
+    def gear(g):
+      return ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": g})
+    events = self._events(self._update(car[0], gear(1), gear(2), ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), gear(1)))
+    events += self._events(self._update(*car, ("GEAR_STALK", 0, {})))
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+
+  def test_an_earlier_pull_is_not_validated_by_a_later_one_in_the_same_step(self):
+    # Astra / Neon / Terra T18: a pull begun at a stop, then detent, release and a fresh DOWN drained while moving
+    stopped = self._stopped_in_d()
+    self._update(*stopped, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+    car = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}), stopped[1])
+    for _ in range(3):  # the car moves off, the lever still held
+      self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1}))
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}),
+                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1})))
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+
+  def test_a_brake_pressed_and_released_with_the_detent_is_steering_only(self):
+    # Fable: every brake frame of the step counts, not only the last
+    car = self._moving_in_d()
+    events = self._events(self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}),
+                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
+    self.assertTrue((BT.lkas, True) in events)
+    self.assertFalse((BT.setCruise, True) in events)
+
+  def test_a_gas_press_drained_with_its_release_is_pressed(self):
+    # Astra / Neon: the panda latches the pedal on every pressed frame, so carstate reads every frame too
+    car = self._moving_in_d()
+    ret = self._update(*car, ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 20}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 0}))
+    self.assertTrue(ret.gasPressed)
 
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))

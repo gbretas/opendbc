@@ -77,6 +77,7 @@ class CarState(CarStateBase):
     self.scroll_down_idle = MK4_SCROLL_DEBOUNCE
     self.prev_cancel = 0
     self.prev_drive_mode = -1
+    self.prev_v_ego_raw = 0.0  # moving needs this step and the last above 0.5 m/s: a pull begun at rest stays at rest
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.main]
@@ -122,6 +123,8 @@ class CarState(CarStateBase):
       # GAS_PEDAL_CMD stays ~3.5% at idle (engine idle control) — use GAS_PEDAL_USER
       # which tracks driver foot position and goes to 0 when foot is off.
       ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0
+      # any frame of the step, as the brake below: the panda latches the pedal on every pressed frame
+      ret.gasPressed = ret.gasPressed or any(v > 0 for v in cp.vl_all["GAS_PEDAL"]["GAS_PEDAL_USER"])
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
     ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
@@ -217,13 +220,14 @@ class CarState(CarStateBase):
       # The panda arms controls_allowed on any STALK_DOWN (gwm.h, GwmSafetyFlags.OP_CRUISE).
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
-      gear_d = drive_mode == 1 and self.prev_drive_mode == 1
+      # every gear frame of the step: N and back to D drained in one step is still a shift
+      gear_d = drive_mode == 1 and self.prev_drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
       # The step's DOWN gestures, judged fail-closed so that openpilot stays narrower than the panda (see mk4_stalk):
       # the last one of the step decides, as a fresh press.
       stalk = cp.vl_all["GEAR_STALK"]
       event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["STALK_FURTHER"], stalk["STALK_UP"], strict=True),
                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
-                                         cancel=cancel, gear_d=gear_d, moving=ret.vEgoRaw > 0.5)
+                                         cancel=cancel, gear_d=gear_d, moving=min(ret.vEgoRaw, self.prev_v_ego_raw) > 0.5)
       gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[event] if event is not None else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
@@ -258,6 +262,7 @@ class CarState(CarStateBase):
       self.prev_speed_up, self.prev_speed_down = speed_up, speed_down
       self.prev_cancel = int(cancel)
       self.prev_drive_mode = drive_mode
+      self.prev_v_ego_raw = ret.vEgoRaw
 
       # Available whenever in Drive and ACC not faulted — not only after stalk arm. Coupling available
       # to main_on made wrongCarMode fire for entire segments until the next engage (route 00000016:

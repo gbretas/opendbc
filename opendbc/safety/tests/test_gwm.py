@@ -249,7 +249,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}))
-    # pcm_cruise_check runs on 0xA1 (STEER_AND_AP_STALK), not BRAKE2. Re-run that path.
+    # and a 0xA1 (STEER_AND_AP_STALK) frame without a cancel after it: op-cruise has no brake disarm on that path either
     self._rx(self._stalk_msg(enable=0, cancel=0))
     self.assertTrue(self.safety.get_controls_allowed())
 
@@ -289,7 +289,8 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
   def test_rearm_after_controls_dropped_without_cancel(self):
     # regression: controls_allowed can drop without a cancel press (heartbeat-engaged mismatch when
     # openpilot declines the gesture -- wrong gear or standstill -- an rx check failure, or relay
-    # malfunction). acc_main_on used to stay latched, so no later stalk press could ever re-arm.
+    # malfunction). The old acc_main_on latch stayed set, so no later stalk press could ever re-arm; op-cruise now arms
+    # on each fresh DOWN or detent edge instead.
     # Observed on route 000000fd--3227e9ca98: openpilot engaged for 1.4 s with controls_allowed=0.
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
@@ -302,7 +303,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_stale_latch_drop_does_not_arm_by_itself(self):
-    # dropping the stale latch must never arm on its own: it still takes a rising edge.
+    # a lever resting after a controls drop never arms on its own: it still takes a fresh DOWN or detent edge.
     self._rx(self._gear_stalk_msg(True))
     self.safety.set_controls_allowed(False)
     for _ in range(5):
@@ -642,6 +643,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     wheels = ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")
     for seed in range(seeds):
       rng = random.Random(seed)
+      hb_phase = rng.randrange(100)
       self._reset_safety_hooks()
       model = GestureModel()
       for _ in range(3):
@@ -662,8 +664,8 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           elif kind == "cancel":
             self._send(model, "STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": int(rng.random() < 0.2)})
           elif kind == "short":
-            # a frame the panda ignores for its length: the stalk with random bits, or the brake / cancel
-            addr, n = rng.choice(((0xC7, 4), (0xC7, 16), (0x120, 8), (0xA1, 4)))
+            # a frame the panda ignores for its length: the stalk with random bits, or the brake / cancel / speed / gas
+            addr, n = rng.choice(((0xC7, 4), (0xC7, 16), (0x120, 8), (0xA1, 4), (0x13B, 8), (0xB5, 8)))
             dat = bytes(rng.randrange(256) for _ in range(n))
             self._rx(libsafety_py.make_CANPacket(addr, 0, dat))
             model.frame(addr, dat)
@@ -672,6 +674,11 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           else:
             self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.)) for w in wheels})
         model.end_step()
+        # openpilot's heartbeat every step, checked at the panda's 1 Hz tick (3 misses = 3 s). Not here, by design (the
+        # mk4_stalk residue): a bad-CRC frame, or a pull held over the 3 s, drops the panda's controls but not openpilot's
+        self.safety.safety_heartbeat(model.enabled)
+        if (step + hb_phase) % 100 == 0:
+          self.safety.safety_heartbeat_check()
         panda_acc = self._tx(self._acc_cmd_msg(100, 0))
         # the unsafe direction: openpilot believes ACC is on while the panda drops every gas and brake frame. The
         # panda may be the more permissive one (a detent at a stop, a gentle release, a brake released inside the
@@ -682,20 +689,6 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   def test_gestures_agree_with_carstate(self):
     # Fable cleanup review + council: the panda's ACC authorization and openpilot's gestures, frame by frame
     self._gesture_campaign()
-
-  def test_gentle_down_keeps_acc_when_stopped_or_pulled_to_the_detent(self):
-    # no lkas from carstate: a gesture started at a stop, or one that went on to the detent
-    for speed, pull_through in ((0., False), (10., True)):
-      with self.subTest(speed=speed, pull_through=pull_through):
-        self._rx(self._speed_msg(10.))
-        self._detent()
-        self._stalk()
-        self._rx(self._speed_msg(speed))
-        self._stalk(STALK_DOWN=1)
-        if pull_through:
-          self._stalk(STALK_DOWN=1, STALK_FURTHER=1)
-        self._stalk()
-        self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_active_long_blocked_while_mk4_gas(self):
     # MK4's pedal is GAS_PEDAL_USER (0xB5); 0x60 GAS_POSITION stays 0 on this car
