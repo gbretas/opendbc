@@ -67,7 +67,8 @@ class CarState(CarStateBase):
     # MK4 own-cruise (pcmCruise=False) button/engage state (see update()).
     self.prev_enable_gesture = False
     self.engage_latch = False
-    self.prev_engage = 0
+    self.prev_engage = 0          # emitted setCruise level (button events)
+    self.prev_frame_engage = 0    # the last 0xC7 frame's detent level (gesture logic), may differ within a drained step
     self.prev_speed_up = 0
     self.prev_speed_down = 0
     # synthetic long-press latch so a momentary scroll click steps +/-5 km/h (see MK4_SCROLL_HOLD)
@@ -221,19 +222,25 @@ class CarState(CarStateBase):
       # Every 0xC7 frame of this step in order, as the panda sees them: when card drains a press and its release
       # together, the last value alone loses the gesture, and the panda drops ACC on a gentle release that openpilot
       # never saw (Astra / Terra review). A pulse on any frame is this step's event.
-      downs = cp.vl_all["GEAR_STALK"]["STALK_DOWN"]
-      frames = list(zip(downs, cp.vl_all["GEAR_STALK"]["STALK_FURTHER"], strict=True)) if downs else \
-               [(cp.vl["GEAR_STALK"]["STALK_DOWN"], cp.vl["GEAR_STALK"]["STALK_FURTHER"])]
+      gs = cp.vl_all["GEAR_STALK"]
+      frames = list(zip(gs["STALK_DOWN"], gs["STALK_FURTHER"], gs["STALK_UP"], strict=True)) if gs["STALK_DOWN"] else \
+               [(cp.vl["GEAR_STALK"]["STALK_DOWN"], cp.vl["GEAR_STALK"]["STALK_FURTHER"], cp.vl["GEAR_STALK"]["STALK_UP"])]
       engage = lkas = 0
-      enable_gesture, prev_frame_engage = self.prev_enable_gesture, self.prev_engage
-      for down, further in frames:
+      enable_gesture = self.prev_enable_gesture
+      for down, further, up in frames:
+        # a frame with UP and DOWN both set is a cancel, not a gesture, as in the panda (gwm.h); 0xC7 has no checksum
+        down = bool(down) and not up
         frame_engage, frame_lkas, self.engage_latch, self.gesture_fired = update_mk4_down_gestures(
-          enable_gesture=bool(down), further=bool(further), gear_d=gear_d, v_ego=ret.vEgoRaw,
+          enable_gesture=down, further=bool(further), gear_d=gear_d, v_ego=ret.vEgoRaw,
           prev_enable_gesture=enable_gesture, engage_latch=self.engage_latch,
-          gesture_fired=self.gesture_fired, prev_engage=prev_frame_engage,
+          gesture_fired=self.gesture_fired, prev_engage=self.prev_frame_engage,
         )
-        engage, lkas = max(engage, frame_engage), max(lkas, frame_lkas)
-        enable_gesture, prev_frame_engage = bool(down), frame_engage
+        # the last gesture of the step decides, as the panda applies them in order; a held detent stays a level
+        if frame_lkas:
+          engage, lkas = 0, 1
+        elif frame_engage:
+          engage, lkas = 1, 0
+        enable_gesture, self.prev_frame_engage = down, frame_engage
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
       # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so

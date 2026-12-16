@@ -81,6 +81,36 @@ class TestMk4EndToEnd(unittest.TestCase):
                        ("GEAR_STALK", 0, {}))
     self.assertTrue((BT.setCruise, True) in self._events(ret))
 
+  def _moving_in_d(self):
+    wheel_speeds = {f"{s}_WHEEL_SPEED": 50. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    frames = (("WHEEL_SPEEDS", 0, wheel_speeds), ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}))
+    for _ in range(3):
+      self._update(*frames, ("GEAR_STALK", 0, {}))
+    return frames
+
+  def test_up_and_down_in_one_frame_is_a_cancel_not_a_gesture(self):
+    # 0xC7 has no checksum: a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
+    car = self._moving_in_d()
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1, "STALK_UP": 1})))
+    self.assertFalse((BT.setCruise, True) in events)
+    self.assertTrue((BT.cancel, True) in events)
+
+  def test_the_last_gesture_of_a_drained_step_decides(self):
+    # Terra T7: a detent then a gentle DOWN in one drain: the panda ends lat-only, so carstate emits lkas, not setCruise
+    car = self._moving_in_d()
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}),
+                                       ("GEAR_STALK", 0, {"STALK_DOWN": 1}), ("GEAR_STALK", 0, {})))
+    self.assertTrue((BT.lkas, True) in events)
+    self.assertFalse((BT.setCruise, True) in events)
+
+  def test_a_second_detent_after_a_drained_one_is_not_a_gentle_release(self):
+    # Terra T8: the drained detent+release leaves the emitted level high; the next detent must still read as a detent
+    car = self._moving_in_d()
+    self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), ("GEAR_STALK", 0, {}))
+    self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}))
+    events = self._events(self._update(*car, ("GEAR_STALK", 0, {})))
+    self.assertFalse((BT.lkas, True) in events)
+
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
     self.assertTrue((BT.cancel, True) in self._events(ret))

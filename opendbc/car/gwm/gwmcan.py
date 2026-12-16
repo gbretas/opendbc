@@ -81,8 +81,8 @@ def create_steer_command_angle(packer, CAN: CanBus, camera_stock_values, apply_a
 
   # CRC_COUNTER (byte8) covers bytes 9-15; CRC_STEER (byte16) covers bytes 17-23.
   dat = packer.make_can_msg("STEER_CMD", 0, values)[1]
-  values["CRC_STEER"]   = crc8_init(dat[17:24], 0x05)
-  values["CRC_COUNTER"] = crc8_init(dat[9:16],  0xD1)
+  values["CRC_STEER"]   = checksum(dat[17:24], 0x34)  # the CRC-8 0x1D of the 7 bytes, init 0x05 == xor_out 0x34
+  values["CRC_COUNTER"] = checksum(dat[9:16],  0x9B)  # init 0xD1 == xor_out 0x9B (MK3 CRC_X9B)
 
   return packer.make_can_msg("STEER_CMD", CAN.main, values)
 
@@ -234,10 +234,7 @@ def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torqu
     "B_RX_DRIVER_TORQUE": ea_simulated_torque,
   })
 
-  # calculate checksum
-  dat = packer.make_can_msg("RX_STEER_RELATED", 0, values)[1]
-  values["B_CRC_X61"] = checksum(dat[9:16], 0x61)
-
+  # B_CRC_X61: the packer's GWM checksum state fills it (opendbc/can/dbc.py)
   return packer.make_can_msg("RX_STEER_RELATED", CAN.camera, values)
 
 
@@ -283,9 +280,7 @@ def create_buttons_command(packer, CAN: CanBus, counter, stock_msg, cancel_comma
     "COUNTER": counter,
   }
 
-  data = packer.make_can_msg("STEER_AND_AP_STALK", 0, values)[1]
-  values["CRC_X2D"] = checksum(data[1:8], 0x2D)
-
+  # CRC_X2D: the packer's GWM checksum state fills it (opendbc/can/dbc.py)
   return packer.make_can_msg('STEER_AND_AP_STALK', CAN.camera, values)
 
 
@@ -409,17 +404,6 @@ def checksum(data, xor_output):
       crc = ((crc << 1) ^ 0x1D) if (crc & 0x80) else (crc << 1)
       crc &= 0xFF
   return crc ^ xor_output
-
-
-def crc8_init(data, init):
-  """CRC-8 poly=0x1D with non-zero init, xor_out=0. Used by MK4 STEER_CMD CRCs."""
-  crc = init
-  for byte in data:
-    crc ^= byte
-    for _ in range(8):
-      crc = ((crc << 1) ^ 0x1D) if (crc & 0x80) else (crc << 1)
-      crc &= 0xFF
-  return crc
 
 
 def gwm_basic_chksum_for_0x12B(d: bytearray) -> int:
