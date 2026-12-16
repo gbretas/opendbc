@@ -230,7 +230,7 @@ class CarState(CarStateBase):
       # The step's stalk frames in bus order, judged fail-closed so that openpilot stays narrower than the panda (see
       # mk4_stalk): one event per step, from a fresh detent.
       stalk = cp.vl_all["GEAR_STALK"]
-      event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["GEAR_STALK_POSITION"], stalk["STALK_UP"], strict=True),
+      event = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
                                          cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))

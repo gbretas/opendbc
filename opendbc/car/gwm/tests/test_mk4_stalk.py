@@ -2,8 +2,9 @@ import unittest
 
 from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
 
-# (STALK_DOWN, GEAR_STALK_POSITION, STALK_UP) as the lever sends them
-GENTLE, DETENT, REST, UP = (True, 0x4B, False), (True, 0x5A, False), (False, 0x0F, False), (False, 0x2D, True)
+# GEAR_STALK_POSITION as the lever sends it (route fa)
+GENTLE, DETENT, REST, UP, FURTHER_UP = 0x4B, 0x5A, 0x0F, 0x2D, 0x3C
+CODES = (REST, GENTLE, DETENT, UP, FURTHER_UP)
 
 
 class TestMk4StalkGestures(unittest.TestCase):
@@ -37,7 +38,19 @@ class TestMk4StalkGestures(unittest.TestCase):
       with self.subTest(position=hex(position)):
         self.setUp()
         self.step(GENTLE)
-        self.assertEqual("acc" if position == 0x5A else None, self.step((bool(position & 0x40), position, False)))
+        self.assertEqual("acc" if position == DETENT else None, self.step(position, cancel=bool(position & 0x20)))
+
+  def test_a_byte_the_lever_never_sends_is_no_release(self):
+    # Astra (round 4 confirmation): [brake, 5A] [5B] [5A] made the second 5A a fresh detent with the brake up. A byte
+    # the lever never sends changes nothing; any of its own codes but the detent is a release (5A 4B 5A: two detents)
+    for position in range(256):
+      with self.subTest(position=hex(position)):
+        self.setUp()
+        self.step(GENTLE)
+        self.assertEqual("lat", self.step(DETENT, brake=True, brake_last=True))
+        self.assertIsNone(self.step(position, cancel=bool(position & 0x20)))
+        want = "acc" if position in CODES and position != DETENT else None
+        self.assertEqual(want, self.step(DETENT))
 
   def test_a_gentle_pull_after_a_detent_changes_nothing(self):
     self.assertEqual("acc", self.step(DETENT, REST, GENTLE, REST))
@@ -59,10 +72,10 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertIsNone(self.step(REST))
 
   def test_up_with_down_is_a_cancel_not_a_gesture(self):
-    self.assertIsNone(self.step((True, 0x7A, True), cancel=True))
+    self.assertIsNone(self.step(0x7A, cancel=True))
     self.assertIsNone(self.step(REST))
-    # as in the panda, the DOWN of that frame is no DOWN at all: the next DOWN is a fresh pull
-    self.step((True, 0x6B, True), cancel=True)
+    # as in the panda, a byte the lever never sends is no DOWN at all: the next DOWN is a fresh pull
+    self.step(0x6B, cancel=True)
     self.step(GENTLE)
     self.assertEqual("acc", self.step(DETENT))
 

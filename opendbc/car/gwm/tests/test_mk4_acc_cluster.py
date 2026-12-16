@@ -12,9 +12,8 @@ from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.gwmcan import CanBus
 
 
-def _cc(enabled, long_active, set_kph=100.):
-  hud = SimpleNamespace(setSpeed=set_kph / 3.6, speedVisible=True, leadDistanceBars=2)
-  return SimpleNamespace(enabled=enabled, longActive=long_active, latActive=enabled, hudControl=hud)
+def _cc(enabled, long_active):
+  return SimpleNamespace(enabled=enabled, longActive=long_active)
 
 
 def _raw(b17=0x02, b18=0x12, b21=0x22, b22=115):
@@ -37,9 +36,9 @@ class TestMk4AccCluster(unittest.TestCase):
     self.cc.exit_flag_seen = False
     self.cc.acc_gas_override = False
 
-  def _step(self, enabled, long_active, gas=False, n=1, set_kph=100.):
+  def _step(self, enabled, long_active, gas=False, n=1):
     for _ in range(n):
-      CC = _cc(enabled, long_active, set_kph)
+      CC = _cc(enabled, long_active)
       self.cc.update_quiet_cancel(CC, gas)
       args = self.cc.acc_cluster_args(CC)
     return gwmcan.create_acc_cluster_mk4(self.CAN, _raw(), **args)[1]

@@ -14,9 +14,13 @@
 #define GWM_BLIND_SPOT          0x16FU
 #define GWM_HUD                 0x23DU
 #define GWM_GEAR_STALK          0xC7U  // RX, MK4 op-cruise: DOWN detent lever gesture (arms controls)
-// GEAR_STALK_POSITION (byte 1) of the DOWN detent; the lever's bits come with their complements (DOWN and FURTHER set,
-// UP clear). 0xC7 has no checksum or counter, so any other byte is no detent (as carstate's MK4_STALK_DETENT)
-#define GWM_GEAR_STALK_DETENT   0x5AU
+// GEAR_STALK_POSITION (byte 1) as the lever sends it: each bit with its complement (carstate's MK4_STALK_CODES). 0xC7's
+// CRC algorithm is unknown and its counter is not checked, so a byte the lever never sends changes nothing but UP
+#define GWM_GEAR_STALK_REST        0x0FU
+#define GWM_GEAR_STALK_GENTLE      0x4BU
+#define GWM_GEAR_STALK_DETENT      0x5AU
+#define GWM_GEAR_STALK_UP          0x2DU
+#define GWM_GEAR_STALK_FURTHER_UP  0x3CU
 #define GWM_GAS_PEDAL           0xB5U  // RX, MK4: driver gas pedal (GAS_PEDAL_USER); 0x60 GAS_POSITION stays 0 on MK4
 #define GWM_WHEEL_ACC_BUTTONS   0x254U // TX to CAMERA, MK4: wheel-scroll UP click so the camera set speed follows openpilot
 
@@ -106,6 +110,13 @@ static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
   return (uint32_t)crc ^ (uint32_t)xor_out;
 }
 
+// One of the lever's GEAR_STALK_POSITION codes
+static bool gwm_gear_stalk_code(uint8_t position) {
+  return (position == GWM_GEAR_STALK_REST) || (position == GWM_GEAR_STALK_GENTLE) ||
+         (position == GWM_GEAR_STALK_DETENT) || (position == GWM_GEAR_STALK_UP) ||
+         (position == GWM_GEAR_STALK_FURTHER_UP);
+}
+
 static void gwm_rx_hook(const CANPacket_t *msg) {
   // GAS_POSITION (MK3). MK4 never fills it (routes 1d4/1e8/1ec: always 0); its pedal is GAS_PEDAL_USER on 0xB5
   // byte 30, the signal carstate uses (100 Hz, matches carState.gasPressed frame for frame).
@@ -164,7 +175,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     // dies: heartbeat timeout; UP still disarms.
     bool cancel_button = GET_BIT(msg, 46U);
     if (safety_setup.gwm_op_cruise) {
-      // MK4 engages on the GEAR_STALK gestures below; the UP detent's cancel ends everything
+      // MK4 engages on the GEAR_STALK detent below; the UP detent's cancel ends everything
       if (cancel_button) {
         exit_controls();
       }
@@ -190,19 +201,23 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     // Any stalk UP turns everything off, as in carstate (mk4_stalk_cancel): a light tap sets only STALK_UP, the
     // 0xA1 cancel bit needs the UP detent (route 1b9).
     bool stalk_up = GET_BIT(msg, 13U);
-    bool stalk_detent = msg->data[1] == GWM_GEAR_STALK_DETENT;
-    bool detent_edge = stalk_detent && !safety.gwm_gear_stalk_detent_prev;
     if (stalk_up) {
       exit_controls();
     }
-    if (detent_edge) {
-      enter_controls();
-      // with the brake down, steering only (MADS); a detent held past the brake release has no new edge
-      if (!safety.brake_pressed) {
-        safety.gwm_long_blocked = false;
+    // a byte the lever never sends is no detent, and no release of a held one (Astra: a corrupt sample inside a
+    // detent held past the brake release must not make the next detent frame a fresh edge)
+    uint8_t position = msg->data[1];
+    if (gwm_gear_stalk_code(position)) {
+      bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
+      if (stalk_detent && !safety.gwm_gear_stalk_detent_prev) {
+        enter_controls();
+        // with the brake down, steering only (MADS); a detent held past the brake release has no new edge
+        if (!safety.brake_pressed) {
+          safety.gwm_long_blocked = false;
+        }
       }
+      safety.gwm_gear_stalk_detent_prev = stalk_detent;
     }
-    safety.gwm_gear_stalk_detent_prev = stalk_detent;
   }
 }
 

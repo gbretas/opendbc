@@ -521,7 +521,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position}))
 
   def _detent(self, release_first=True, speed=10.):
-    # carstate engages ACC only on a gesture started with the car moving (the panda does not check it)
+    # carstate engages ACC only on a pull moving throughout (the panda does not check it)
     self._rx(self._speed_msg(speed))
     if release_first:
       self._stalk()
@@ -558,6 +558,19 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
     self._detent()
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+
+  def test_a_byte_the_lever_never_sends_is_no_release(self):
+    # Astra (round 4 confirmation): setUp's detent with the brake down, held past the release, then [5B] [5A] made the
+    # second 5A a fresh edge with the brake up (ACC). A byte the lever never sends changes nothing but UP; any of its own
+    # codes but the detent is a release, so the next detent is a fresh edge (5A 4B 5A: two detents)
+    codes = (STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER)
+    for position in range(256):
+      with self.subTest(position=hex(position)):
+        self.setUp()
+        self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
+        self._stalk(position)
+        self._stalk(STALK_DETENT)
+        self.assertEqual(position in codes and position != STALK_DETENT, self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_further_up_cancel_and_a_gentle_down_engage_nothing(self):
     # FURTHER_UP sets STALK_FURTHER too, but it is no detent; after it, a gentle DOWN engages nothing either

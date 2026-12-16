@@ -30,9 +30,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 
-# GEAR_STALK_POSITION of the DOWN detent. The lever's bits come with their complements (0x5A: DOWN and FURTHER set, UP
-# clear), and 0xC7 has no checksum or counter: any other byte is no detent, in both layers (gwm.h)
-MK4_STALK_DETENT = 0x5A
+# GEAR_STALK_POSITION as the lever sends it (route fa): each of the DOWN / UP / FURTHER bits comes with its complement.
+# 0xC7's CRC algorithm is unknown and its counter is not checked (in either layer), so a byte the lever never sends
+# changes nothing here or in the panda (gwm.h): it is no detent, and no release of a held one. Any UP bit still cancels
+# (carstate's `cancel`, the panda's STALK_UP).
+MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
+MK4_STALK_CODES = (MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP)
 
 
 class Mk4StalkGestures:
@@ -46,18 +49,20 @@ class Mk4StalkGestures:
     self.pull_ok = False     # every step of this pull so far was moving, in D, with no cancel and clean counters
     self.brake_prev = True   # the brake at the end of the last step
 
-  def update(self, stalk: Iterable[tuple[bool, int, bool]], *, brake: bool, brake_last: bool, cancel: bool,
+  def update(self, stalk: Iterable[float], *, brake: bool, brake_last: bool, cancel: bool,
              gear_d: bool, moving: bool, counters_ok: bool) -> str | None:
-    """stalk: (STALK_DOWN, GEAR_STALK_POSITION, STALK_UP) per frame of the step; brake: any pressed brake frame in it;
+    """stalk: GEAR_STALK_POSITION per frame of the step, in bus order; brake: any pressed brake frame in it;
     brake_last: its last brake value; cancel: any UP or 0xA1 cancel in it; gear_d: every gear frame of this step and
     the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s;
     counters_ok: the parser's 0x13B / 0xA1 counter histories are clean. DOWN is also the N->D shift: a step out of D
     voids the pull, its own first step included; so does a step below 0.5 m/s, the detent's own included. A detent
     keeps the eligibility of its own pull: a later pull in the same step (detent, release, DOWN) does not make it
     valid."""
-    detent_ok = None  # a fresh detent in this step, and whether its pull was eligible
-    for down_sig, position, up in stalk:
-      down = bool(down_sig) and not up  # UP with DOWN is a cancel, as in the panda
+    detent_ok = False  # a fresh detent in this step, from an eligible pull
+    for position in stalk:
+      if position not in MK4_STALK_CODES:
+        continue
+      down = position in (MK4_STALK_GENTLE, MK4_STALK_DETENT)
       detent = position == MK4_STALK_DETENT
       if down and not self.down_prev:
         self.pull_ok = True  # a step of the pull out of D, stopped, canceled or with bad counters voids it below
