@@ -250,6 +250,23 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertEqual(0., ret.vEgoRaw)
     self._no_engage((stopped[1], ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})), (stopped[1], ("GEAR_STALK", 0, {})))
 
+  def test_no_pull_counts_until_the_counter_history_is_clean(self):
+    # Astra (confirmation 2): card's and the panda's counter histories start apart (pandad sets the safety mode after card
+    # starts parsing), so a frame one layer drops the other may use: no pull counts while the parser's is unsettled
+    car = self._moving_in_d()
+    cancel_clear = ("STEER_AND_AP_STALK", 0, {})
+    for _ in range(3):
+      self._update(*car, cancel_clear, ("GEAR_STALK", 0, {}))
+    jump = self.packer.make_can_msg("STEER_AND_AP_STALK", 0, {"COUNTER": (self.counters[cancel_clear[:2]] + 5) % 15})
+    frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
+    detent = ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})
+    events = self._events(self._raw(*frames, jump, self.packer.make_can_msg(*detent)))
+    events += self._events(self._update(*car, cancel_clear, ("GEAR_STALK", 0, {})))
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+    for _ in range(5):  # the history settles on frames that follow
+      self._update(*car, cancel_clear, ("GEAR_STALK", 0, {}))
+    self.assertTrue((BT.setCruise, True) in self._events(self._update(*car, cancel_clear, detent)))
+
   def test_neutral_in_the_step_before_the_pull_voids_it(self):
     # Astra (confirmation): every gear frame of the last step counts too, not only its last
     car = self._moving_in_d()

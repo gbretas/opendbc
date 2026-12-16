@@ -674,9 +674,10 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           else:
             self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.)) for w in wheels})
         model.end_step()
-        # openpilot's heartbeat every step, checked at the panda's 1 Hz tick (3 misses = 3 s). Not here, by design (the
-        # mk4_stalk residue): a bad-CRC frame, or a pull held over the 3 s, drops the panda's controls but not openpilot's
-        self.safety.safety_heartbeat(model.enabled)
+        # openpilot's heartbeat at pandad's 10 Hz, checked at the panda's 1 Hz tick (3 misses: 2-3 s). Not here, by design
+        # (the mk4_stalk residue): a bad-CRC frame, or a pull held over that, drops the panda's controls but not openpilot's
+        if (step + hb_phase) % 10 == 0:
+          self.safety.safety_heartbeat(model.enabled)
         if (step + hb_phase) % 100 == 0:
           self.safety.safety_heartbeat_check()
         panda_acc = self._tx(self._acc_cmd_msg(100, 0))

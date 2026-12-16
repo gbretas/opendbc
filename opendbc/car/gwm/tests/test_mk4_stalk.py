@@ -12,9 +12,9 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.g = Mk4StalkGestures()
     self.step(REST)
 
-  def step(self, *frames, brake=False, brake_last=None, cancel=False, gear_d=True, moving=True):
+  def step(self, *frames, brake=False, brake_last=None, cancel=False, gear_d=True, moving=True, counters_ok=True):
     return self.g.update(frames, brake=brake, brake_last=brake if brake_last is None else brake_last, cancel=cancel,
-                         gear_d=gear_d, moving=moving)
+                         gear_d=gear_d, moving=moving, counters_ok=counters_ok)
 
   def test_detent_is_acc_and_gentle_release_is_steering_only(self):
     self.assertIsNone(self.step(GENTLE))
@@ -83,7 +83,7 @@ class TestMk4StalkGestures(unittest.TestCase):
 
   def test_an_event_keeps_its_own_pull_eligibility(self):
     # Astra / Neon / Terra T18: a fresh DOWN later in the step must not validate an earlier pull's event
-    for void in ({"moving": False}, {"gear_d": False}, {"cancel": True}):
+    for void in ({"moving": False}, {"gear_d": False}, {"cancel": True}, {"counters_ok": False}):
       with self.subTest(void=void):
         self.setUp()
         self.step(GENTLE, **void)

@@ -35,7 +35,8 @@
 //                      (moving, in D, no brake or cancel anywhere in the card step) and read the same frames (same
 //                      length, CRC and counter checks), so nothing here has to be copied into openpilot. Not covered
 //                      (see mk4_stalk): a bad frame or a heartbeat drop ends controls here but not in openpilot, and a
-//                      lost frame; in each this side is the one refusing ACC, never the reverse.
+//                      lost frame; in each, either both layers decide on the same last good values or this side is the
+//                      one refusing ACC.
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 

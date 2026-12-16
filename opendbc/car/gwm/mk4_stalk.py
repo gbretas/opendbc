@@ -7,16 +7,20 @@ into steps:
   the brake up authorizes ACC, and every pressed brake frame, any UP, a 0xA1 cancel or a controls drop revokes it;
 - carstate judges each card step fail-closed (Mk4StalkGestures): ACC needs a fresh detent in a pull begun moving
   (every CRC-checked front-wheel sample of the step and the last of the step before) in D (every gear frame of this
-  step and the last), no pressed brake frame in the step nor at the end of the one before, and no cancel in the step.
+  step and the last), no pressed brake frame in the step nor at the end of the one before, no cancel in the step, and a
+  clean counter history on 0x13B / 0xA1 at its end.
 Both read the same frames: interface.update drops the frames whose length is not the DBC's (the panda accepts no
 other), and the CANParser drops the RX-checked ones with a bad CRC, or a counter that does not follow on 0x13B / 0xA1,
-as the panda does.
+as the panda does. The two counter histories start apart (card parses before pandad sets the safety mode, which
+zeroes the panda's), so they can disagree on a frame for a while: no pull counts until the parser's history is clean.
+The gates are for entry only. A gentle DOWN outside them (slower than 0.5 m/s, a gear blip, unsettled counters) is no
+gesture, so it does not drop ACC either: leaving ACC is the brake or any UP.
 Not covered, by design (closing them needs openpilot to read the panda's authorization):
 - a bad frame drops the panda's controls but not openpilot's (controlsMismatch after 0.5 s), unless a gentle DOWN
   re-arms the panda first: then it is steering only and drops openpilot's ACC commands with no alert;
 - a frame lost between the panda and card, or dropped as bad by both: the gesture is judged on the last good values;
 - a heartbeat drop across a pull held over ~2-3 s.
-None of them gives openpilot ACC the panda lets through: the panda is the one refusing.
+In each, either both layers decide on the same last good values, or the panda is the one refusing ACC.
 """
 from __future__ import annotations
 
@@ -36,11 +40,12 @@ class Mk4StalkGestures:
     self.brake_prev = True       # the brake at the end of the last step
 
   def update(self, stalk: Iterable[tuple[bool, bool, bool]], *, brake: bool, brake_last: bool, cancel: bool,
-             gear_d: bool, moving: bool) -> str | None:
+             gear_d: bool, moving: bool, counters_ok: bool) -> str | None:
     """stalk: (STALK_DOWN, STALK_FURTHER, STALK_UP) per frame of the step; brake: any pressed brake frame in it;
     brake_last: its last brake value; cancel: any UP or 0xA1 cancel in it; gear_d: every gear frame of this step and
-    the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s. DOWN is also the N->D shift: a step out
-    of D voids the pull, its own first step included. An event keeps the eligibility of its own pull: a later pull in
+    the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s;
+    counters_ok: the parser's 0x13B / 0xA1 counter histories are clean. DOWN is also the N->D shift: a step out of D
+    voids the pull, its own first step included. An event keeps the eligibility of its own pull: a later pull in
     the same step (detent, release, DOWN) does not make it valid."""
     event, event_ok = None, False
     for down_sig, further, up in stalk:
@@ -58,7 +63,7 @@ class Mk4StalkGestures:
 
     braking = brake or self.brake_prev
     self.brake_prev = brake_last
-    if cancel or not gear_d:
+    if cancel or not gear_d or not counters_ok:
       self.gesture_ok = event_ok = False
     if event is None or not event_ok:
       return None

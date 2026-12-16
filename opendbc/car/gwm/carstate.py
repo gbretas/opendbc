@@ -3,6 +3,7 @@ from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.gwm.values import DBC, CAR
+from opendbc.car.gwm.gwmcan import GWM_RX_COUNTER
 from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
 import copy
 
@@ -233,7 +234,8 @@ class CarState(CarStateBase):
       stalk = cp.vl_all["GEAR_STALK"]
       event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["STALK_FURTHER"], stalk["STALK_UP"], strict=True),
                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
-                                         cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5)
+                                         cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
+                                         counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
       gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[event] if event is not None else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
