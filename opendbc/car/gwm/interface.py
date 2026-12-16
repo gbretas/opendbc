@@ -86,6 +86,8 @@ class CarInterface(CarInterfaceBase):
       CS = cast(CarState, self.CS)
       for _, msgs in can_packets:
         for address, dat, src in msgs:
+          if src == 0:
+            CS.stalk_mirror.frame(address, bytes(dat))  # brake / speed / stalk in bus order, as the panda sees them
           if address == 0x147 and src == 0:
             CS.eps_stock_raw = bytes(dat)
           # Camera ACC (0x2AB) on cam bus — re-TX to main with openpilot set speed (cluster display)

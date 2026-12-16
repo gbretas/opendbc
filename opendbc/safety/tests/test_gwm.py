@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 
 from opendbc.can.dbc import DBC
-from opendbc.car.gwm.mk4_stalk import mk4_stalk_cancel, update_mk4_down_gestures
+from opendbc.car.gwm.mk4_stalk import Mk4StalkMirror, mk4_stalk_cancel
 from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 from opendbc.car.gwm.interface import CarInterface
 from opendbc.car.lateral import AngleSteeringLimitsVM, get_max_angle_delta_vm, get_max_angle_vm
@@ -331,53 +331,52 @@ class TestGwmSafetyId(unittest.TestCase):
 
 
 class GestureModel:
-  """openpilot's side of the stalk, for the differential test: carstate's gestures (UP and DOWN in one frame is a
-  cancel, update_mk4_down_gestures) and selfdrived's MADS long rules (openpilot mads_h6.H6Mads.update, mirrored here:
-  opendbc cannot import openpilot), one 0xC7 frame per card step, gear D."""
+  """openpilot's side of the stalk for the differential test, as card and selfdrived see it: every frame goes to
+  carstate's copy of the panda rules (Mk4StalkMirror, the same bytes in the same order), and once per card step the
+  MADS long rules (openpilot mads_h6.H6Mads.update, mirrored here: opendbc cannot import openpilot) act on the step's
+  last gesture event, its cancel edge and its brake, as carstate reports them (gear D)."""
 
   def __init__(self):
-    self.prev_down = False
-    self.latch = False
-    self.fired = False
-    self.prev_engage = 0
+    self.mirror = Mk4StalkMirror()
     self.enabled = False
     self.long = False
     self.brake = False
-    self.speed = 0.
+    self.step_brake = False
+    self.step_up = False
+    self.step_fresh_up = False
+    self.up_prev = False
     self.prev_cancel = False
 
-  def stalk(self, down, further, up):
-    down = down and not up
-    engage, lkas, self.latch, self.fired = update_mk4_down_gestures(
-      enable_gesture=down, further=further, gear_d=True, v_ego=self.speed, prev_enable_gesture=self.prev_down,
-      engage_latch=self.latch, gesture_fired=self.fired, prev_engage=self.prev_engage)
-    acc_enable = bool(engage and not self.prev_engage)
-    self.prev_down, self.prev_engage = down, engage
-    cancel = mk4_stalk_cancel(False, up)
-    want_enable = False
-    if lkas:
-      want_enable = not self.enabled
-      self.long = False
-    if acc_enable:
-      want_enable = True
-      self.long = not self.brake
-    cancel_event, self.prev_cancel = cancel != self.prev_cancel, cancel  # buttonCancel on either edge
-    if cancel_event:
-      self.enabled = False
-    elif not self.enabled and want_enable:
+  def frame(self, address, dat):
+    self.mirror.frame(address, dat)
+    if address == 0x120:
+      self.brake = bool(dat[1] & 0x08)
+      self.step_brake |= self.brake
+    if address == 0xC7:
+      up = bool(dat[1] & 0x20)
+      self.step_up |= up
+      self.step_fresh_up |= up and not self.up_prev
+      self.up_prev = up
+
+  def end_step(self):
+    events, _ = self.mirror.pop_events()
+    if self.step_brake or self.brake:
+      self.long = False  # MADS: the brake ends ACC, steering stays
+    if events:
       self.enabled = True
+      self.long = events[-1] == "acc" and not (self.step_brake or self.brake)  # braking: steering only (brake_held)
+    cancel = mk4_stalk_cancel(False, self.step_up)
+    # buttonCancel on either edge of the step's cancel level, or a fresh UP inside it: off, and no engage this step
+    if cancel != self.prev_cancel or self.step_fresh_up:
+      self.enabled = False
+    self.prev_cancel = cancel
     if not self.enabled:
       self.long = False
-
-  def set_brake(self, pressed):
-    self.brake = pressed
-    if pressed:
-      self.long = False
+    self.step_brake = self.step_up = self.step_fresh_up = False
 
   @property
   def acc(self):
     return self.enabled and self.long and not self.brake
-
 
 class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   """MK4 (angle control): the panda validates the 14-bit STEER_CMD angle with
@@ -617,49 +616,48 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self._rx(self._speed_msg(5.))
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
-  def _gesture_campaign(self, up_with_down, neutral, seeds=60, steps=250):
-    # random stalk / brake / speed sequences into the panda and into GestureModel: the panda authorizes ACC exactly
-    # when openpilot has it on (0.5 m/s boundary and multi-frame card steps excluded: Terra T1/T6)
+  def _send(self, model, name, values):
+    # one packing for both layers (the packer advances counters): the same bytes, in the same order
+    addr, dat, _ = self.packer.make_can_msg(name, 0, values)
+    self._rx(libsafety_py.make_CANPacket(addr, 0, dat))
+    model.frame(addr, bytes(dat))
+
+  def _gesture_campaign(self, seeds=60, steps=300):
+    # random stalk / brake / speed sequences (any order, UP and DOWN together too) into the panda and into openpilot's
+    # copy of its rules: the panda authorizes ACC exactly when openpilot has it on, and never controls off while engaged
+    wheels = ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")
     for seed in range(seeds):
       rng = random.Random(seed)
       self._reset_safety_hooks()
       model = GestureModel()
-      self._stalk(STALK_UP=1)
-      self._stalk()
-      self._rx(self._speed_msg(0.))
-      last_up = last_down = False
+      self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": 0. for w in wheels})
+      self._send(model, "GEAR_STALK", {"STALK_UP": 1})
+      self._send(model, "GEAR_STALK", {})
+      model.end_step()
       for step in range(steps):
-        kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed"))
-        if kind == "stalk":
-          down, further, up = rng.random() < 0.6, rng.random() < 0.5, rng.random() < 0.08
-          if up and down and not up_with_down:
-            down = False
-          if neutral and ((down and last_up) or (up and last_down)):
-            down = up = False
-          last_up, last_down = up, down
-          further = further and (down or up)
-          self._stalk(STALK_DOWN=int(down), STALK_FURTHER=int(further), STALK_UP=int(up))
-          model.stalk(down, further, up)
-        elif kind == "brake":
-          pressed = rng.random() < 0.5
-          self._brake(pressed)
-          model.set_brake(pressed)
-        else:
-          model.speed = rng.choice((0., 0.3, 1., 10.))
-          self._rx(self._speed_msg(model.speed))
+        # a card step drains 1-5 frames (a stalled card more), in bus order
+        for _ in range(rng.choice((1, 1, 1, 2, 3, 5))):
+          kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed"))
+          if kind == "stalk":
+            down, further, up = rng.random() < 0.6, rng.random() < 0.5, rng.random() < 0.1
+            self._send(model, "GEAR_STALK", {"STALK_DOWN": int(down), "STALK_FURTHER": int(further and (down or up)),
+                                             "STALK_UP": int(up)})
+          elif kind == "brake":
+            self._send(model, "BRAKE2", {"PEDAL_BRAKE_PRESSED": int(rng.random() < 0.5)})
+          else:
+            kph = rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.))  # around the 0.5 m/s gesture threshold too
+            self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": kph for w in wheels})
+        model.end_step()
         panda_acc = self._tx(self._acc_cmd_msg(100, 0))
+        # the unsafe direction: openpilot believes ACC is on while the panda drops every gas and brake frame. The
+        # panda may be the more permissive one (a brake released before the detent in the same step: openpilot keeps
+        # steering only; UP straight into a detent: selfdrived refuses on the cancel edge), never the reverse
         self.assertFalse(model.acc and not panda_acc, f"openpilot ACC on, panda blocking: {seed=} {step=}")
-        if neutral:
-          # UP straight into a DOWN detent with no neutral frame: the panda authorizes while selfdrived refuses the
-          # engage (buttonCancel NO_ENTRY), the benign direction; with a neutral frame they agree both ways
-          self.assertFalse(panda_acc and not model.acc, f"panda authorizes, openpilot ACC off: {seed=} {step=}")
         self.assertFalse(model.enabled and not self.safety.get_controls_allowed(), f"engaged, panda off: {seed=} {step=}")
 
   def test_gestures_agree_with_carstate(self):
-    # Fable cleanup review: the panda's ACC authorization and openpilot's gestures, one 0xC7 frame per card step
-    for up_with_down, neutral in ((False, True), (False, False), (True, False)):
-      with self.subTest(up_with_down=up_with_down, neutral=neutral):
-        self._gesture_campaign(up_with_down, neutral)
+    # Fable cleanup review + council: the panda's ACC authorization and openpilot's gestures, frame by frame
+    self._gesture_campaign()
 
   def test_gentle_down_while_moving_drops_acc(self):
     # Terra review: with ACC on, a gentle DOWN released short of the detent is carstate's lkas button, on which

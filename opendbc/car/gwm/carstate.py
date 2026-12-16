@@ -3,7 +3,7 @@ from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.gwm.values import DBC, CAR
-from opendbc.car.gwm.mk4_stalk import mk4_stalk_cancel, update_mk4_down_gestures
+from opendbc.car.gwm.mk4_stalk import Mk4StalkMirror, mk4_stalk_cancel
 import copy
 
 GearShifter = structs.CarState.GearShifter
@@ -65,10 +65,8 @@ class CarState(CarStateBase):
     self.lc_nudge_frames = 0            # MK4 frames of torque > 110 toward the blinker (lane change nudge debounce)
 
     # MK4 own-cruise (pcmCruise=False) button/engage state (see update()).
-    self.prev_enable_gesture = False
-    self.engage_latch = False
-    self.prev_engage = 0          # emitted setCruise level (button events)
-    self.prev_frame_engage = 0    # the last 0xC7 frame's detent level (gesture logic), may differ within a drained step
+    # the panda's stalk rules, fed every main-bus frame in order by interface.update (see Mk4StalkMirror)
+    self.stalk_mirror = Mk4StalkMirror()
     self.prev_speed_up = 0
     self.prev_speed_down = 0
     # synthetic long-press latch so a momentary scroll click steps +/-5 km/h (see MK4_SCROLL_HOLD)
@@ -80,8 +78,6 @@ class CarState(CarStateBase):
     self.scroll_down_idle = MK4_SCROLL_DEBOUNCE
     self.prev_cancel = 0
     self.prev_drive_mode = -1
-    self.prev_lkas = 0
-    self.gesture_fired = False
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.main]
@@ -130,6 +126,10 @@ class CarState(CarStateBase):
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
     ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
+    if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
+      # any brake frame of the step: a press and release drained together still ends ACC in selfdrived, as the panda
+      # ended it on that frame (it keeps ACC blocked until the next detent)
+      ret.brakePressed = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"])
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       drive_mode = int(cp.vl["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
@@ -213,34 +213,19 @@ class CarState(CarStateBase):
       # MK4 runs its OWN cruise loop (pcmCruise=False): engagement + set-speed + personality come from
       # the wheel/stalk buttons, NOT the OEM ACC (which freezes its set speed once openpilot owns the car).
       # The stalk's two DOWN gestures (msg 0xC7 GEAR_STALK) map onto two modes:
-      #   gentle DOWN  (STALK_DOWN=1, STALK_FURTHER=0) -> ButtonType.lkas, lateral only (toggles on release)
-      #   FURTHER_DOWN (STALK_DOWN=1, STALK_FURTHER=1) -> ButtonType.setCruise, lateral + ACC
+      #   gentle DOWN released short of the detent, or a detent with the brake down -> ButtonType.lkas, lateral only
+      #   FURTHER_DOWN detent, brake up                                             -> ButtonType.setCruise, lateral + ACC
       # The panda arms controls_allowed on any STALK_DOWN (gwm.h, GwmSafetyFlags.OP_CRUISE).
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
       gear_d = drive_mode == 1 and self.prev_drive_mode == 1
-      # Every 0xC7 frame of this step in order, as the panda sees them: when card drains a press and its release
-      # together, the last value alone loses the gesture, and the panda drops ACC on a gentle release that openpilot
-      # never saw (Astra / Terra review). A pulse on any frame is this step's event.
-      gs = cp.vl_all["GEAR_STALK"]
-      frames = list(zip(gs["STALK_DOWN"], gs["STALK_FURTHER"], gs["STALK_UP"], strict=True)) if gs["STALK_DOWN"] else \
-               [(cp.vl["GEAR_STALK"]["STALK_DOWN"], cp.vl["GEAR_STALK"]["STALK_FURTHER"], cp.vl["GEAR_STALK"]["STALK_UP"])]
-      engage = lkas = 0
-      enable_gesture = self.prev_enable_gesture
-      for down, further, up in frames:
-        # a frame with UP and DOWN both set is a cancel, not a gesture, as in the panda (gwm.h); 0xC7 has no checksum
-        down = bool(down) and not up
-        frame_engage, frame_lkas, self.engage_latch, self.gesture_fired = update_mk4_down_gestures(
-          enable_gesture=down, further=bool(further), gear_d=gear_d, v_ego=ret.vEgoRaw,
-          prev_enable_gesture=enable_gesture, engage_latch=self.engage_latch,
-          gesture_fired=self.gesture_fired, prev_engage=self.prev_frame_engage,
-        )
-        # the last gesture of the step decides, as the panda applies them in order; a held detent stays a level
-        if frame_lkas:
-          engage, lkas = 0, 1
-        elif frame_engage:
-          engage, lkas = 1, 0
-        enable_gesture, self.prev_frame_engage = down, frame_engage
+      # The DOWN gestures as the panda judged them, frame by frame in bus order (brake, speed and stalk interleaved):
+      # each event is a fresh press, and the last one of the step decides, as the panda applies them in order.
+      # A gear shift is no engage, whatever the panda arms on (it drops the event, the panda only gets stricter).
+      events, fresh_up = self.stalk_mirror.pop_events()
+      if not gear_d:
+        events = []
+      gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[events[-1]] if events else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
       # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so
@@ -265,15 +250,14 @@ class CarState(CarStateBase):
       self.scroll_up_hold = max(0, self.scroll_up_hold - 1)
       self.scroll_down_hold = max(0, self.scroll_down_hold - 1)
       ret.buttonEvents = [
-        *create_button_events(engage, self.prev_engage, {1: ButtonType.setCruise}),
-        *create_button_events(lkas, self.prev_lkas, {1: ButtonType.lkas}),
+        *([structs.CarState.ButtonEvent(pressed=True, type=gesture), structs.CarState.ButtonEvent(pressed=False, type=gesture)]
+          if gesture is not None else []),
         *create_button_events(speed_up, self.prev_speed_up, {1: ButtonType.accelCruise}),
         *create_button_events(speed_down, self.prev_speed_down, {1: ButtonType.decelCruise}),
         *create_button_events(int(cancel), self.prev_cancel, {1: ButtonType.cancel}),
+        # a fresh UP inside a step that starts and ends with the cancel held: the panda disarmed on it
+        *([structs.CarState.ButtonEvent(pressed=True, type=ButtonType.cancel)] if fresh_up and cancel and self.prev_cancel else []),
       ]
-      self.prev_enable_gesture = enable_gesture
-      self.prev_engage = engage
-      self.prev_lkas = lkas
       self.prev_speed_up, self.prev_speed_down = speed_up, speed_down
       self.prev_cancel = int(cancel)
       self.prev_drive_mode = drive_mode

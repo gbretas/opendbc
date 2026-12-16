@@ -1,87 +1,126 @@
 import unittest
 
-from opendbc.car.gwm.mk4_stalk import mk4_stalk_cancel, update_mk4_down_gestures
+from opendbc.car.gwm.mk4_stalk import BRAKE2, GEAR_STALK, WHEEL_SPEEDS, Mk4StalkMirror, mk4_stalk_cancel
 
 
-def _step(enable, further, *, gear_d=True, v_ego=10.0, prev_enable=False, latch=False, fired=False, prev_engage=0):
-  return update_mk4_down_gestures(
-    enable_gesture=enable, further=further, gear_d=gear_d, v_ego=v_ego,
-    prev_enable_gesture=prev_enable, engage_latch=latch, gesture_fired=fired, prev_engage=prev_engage,
-  )
+def _speed(m, ms):
+  raw = int(ms * 3.6 / 0.05924739 + 0.5)
+  dat = bytearray(64)
+  for i in (1, 3, 41, 43):
+    dat[i], dat[i + 1] = raw >> 8, raw & 0xFF
+  m.frame(WHEEL_SPEEDS, bytes(dat))
 
 
-class TestMk4Stalk(unittest.TestCase):
-  def test_gentle_release_is_lkas(self):
-    engage, lkas, latch, fired = _step(True, False, gear_d=True, v_ego=10.0)
-    self.assertEqual(engage, 0)
-    self.assertEqual(lkas, 0)
-    self.assertTrue(latch)
-    self.assertFalse(fired)
+def _brake(m, pressed):
+  dat = bytearray(64)
+  dat[1] = 0x08 if pressed else 0
+  m.frame(BRAKE2, bytes(dat))
 
-    engage, lkas, latch, fired = _step(False, False, prev_enable=True, latch=True, fired=False, prev_engage=0)
-    self.assertEqual(engage, 0)
-    self.assertEqual(lkas, 1)
-    self.assertFalse(fired)
 
-  def test_detent_is_engage_on_press(self):
-    engage, lkas, latch, fired = _step(True, True, gear_d=True, v_ego=10.0)
-    self.assertEqual(engage, 1)
-    self.assertEqual(lkas, 0)
-    self.assertTrue(fired)
+def _stalk(m, down=False, further=False, up=False):
+  dat = bytearray(8)
+  dat[1] = (0x40 if down else 0) | (0x10 if further else 0) | (0x20 if up else 0)
+  m.frame(GEAR_STALK, bytes(dat))
 
-  def test_sweep_through_gentle_does_not_lkas(self):
-    engage, lkas, latch, fired = _step(True, False, gear_d=True, v_ego=10.0)
-    self.assertFalse(fired)
-    engage, lkas, latch, fired = _step(True, True, prev_enable=True, latch=True, fired=False, prev_engage=0)
-    self.assertEqual(engage, 1)
-    self.assertTrue(fired)
-    engage, lkas, _, _ = _step(False, False, prev_enable=True, latch=True, fired=True, prev_engage=1)
-    self.assertEqual(engage, 0)
-    self.assertEqual(lkas, 0)
 
-  def test_park_shift_does_not_latch(self):
-    engage, lkas, latch, fired = _step(True, False, gear_d=False, v_ego=10.0)
-    self.assertFalse(latch)
-    engage, lkas, _, _ = _step(False, False, prev_enable=True, latch=False, fired=False)
-    self.assertEqual(lkas, 0)
+def _mirror(speed=10.):
+  m = Mk4StalkMirror()
+  _speed(m, speed)
+  _stalk(m)
+  return m
 
-  def test_standstill_does_not_latch(self):
-    _, _, latch, _ = _step(True, True, gear_d=True, v_ego=0.0)
-    self.assertFalse(latch)
 
-  def test_standstill_emits_no_gesture_at_all(self):
-    # openpilot's car_events suppresses preEnableStandstill ("Release Brake to Engage") for this
-    # platform so lateral can engage with a foot on the brake. That is only safe because no gesture
-    # -- engage or lkas -- can be produced below 0.5 m/s. Keep the two in lockstep.
-    for v_ego in (0.0, 0.4, -0.4):
-      with self.subTest(v_ego=v_ego):
-        engage, lkas, latch, fired = _step(True, True, gear_d=True, v_ego=v_ego)
-        self.assertFalse(latch)
-        self.assertEqual(engage, 0)
-        self.assertEqual(lkas, 0)
-        # gentle release of the same never-latched gesture must stay silent too
-        _, lkas_release, _, _ = _step(False, False, prev_enable=True, latch=latch, fired=fired)
-        self.assertEqual(lkas_release, 0)
+class TestMk4StalkMirror(unittest.TestCase):
+  """carstate's copy of the panda's stalk rules (gwm.h), frame by frame."""
 
-  def test_gesture_latches_once_moving(self):
-    _, _, latch, _ = _step(True, True, gear_d=True, v_ego=0.6)
-    self.assertTrue(latch)
+  def test_gentle_release_while_moving_is_steering_only(self):
+    m = _mirror()
+    _stalk(m, down=True)
+    self.assertEqual([], m.pop_events()[0])
+    _stalk(m)
+    self.assertEqual(["lat"], m.pop_events()[0])
 
-  def test_latch_decided_at_press_edge_survives_the_hold(self):
-    # The latch is evaluated once, on the gesture's rising edge, and deliberately NOT re-checked
-    # while the stalk is held: the engagement decision was legitimate when the driver made it.
-    # Pinning this so a later change to the hold behavior is a conscious one.
-    engage, _, latch, fired = _step(True, True, gear_d=True, v_ego=10.0)
-    self.assertTrue(latch)
-    self.assertEqual(engage, 1)
-    # car comes to a stop / leaves D mid-hold: the latch is kept, the gesture stays live
-    engage, _, latch, fired = _step(True, True, gear_d=False, v_ego=0.0,
-                                    prev_enable=True, latch=latch, fired=True, prev_engage=1)
-    self.assertTrue(latch)
-    self.assertEqual(engage, 1)
-    # ...but a fresh press under those same conditions latches nothing
-    _, _, latch, _ = _step(True, True, gear_d=False, v_ego=0.0)
-    self.assertFalse(latch)
+  def test_detent_with_the_brake_up_is_acc(self):
+    m = _mirror()
+    _stalk(m, down=True, further=True)
+    self.assertEqual(["acc"], m.pop_events()[0])
+    _stalk(m)
+    self.assertEqual([], m.pop_events()[0])  # the detent gesture's own release is nothing
+
+  def test_sweep_through_gentle_to_the_detent_is_one_acc(self):
+    m = _mirror()
+    _stalk(m, down=True)
+    _stalk(m, down=True, further=True)
+    _stalk(m)
+    self.assertEqual(["acc"], m.pop_events()[0])
+
+  def test_detent_with_the_brake_down_is_steering_only(self):
+    m = _mirror()
+    _brake(m, True)
+    _stalk(m, down=True, further=True)
+    self.assertEqual(["lat"], m.pop_events()[0])
+
+  def test_at_a_stop_no_gesture_at_all(self):
+    # car_events lets steering engage with a foot on the brake only because no gesture fires below 0.5 m/s
+    for speed in (0., 0.4):
+      with self.subTest(speed=speed):
+        m = _mirror(speed)
+        _stalk(m, down=True, further=True)
+        _stalk(m)
+        _stalk(m, down=True)
+        _stalk(m)
+        self.assertEqual([], m.pop_events()[0])
+    m = _mirror(0.6)
+    _stalk(m, down=True, further=True)
+    self.assertEqual(["acc"], m.pop_events()[0])
+
+  def test_order_within_a_step_is_the_panda_order(self):
+    # Council / Terra T6: the brake as of the detent frame decides, not the step's last brake value
+    m = _mirror()
+    _brake(m, True)
+    _stalk(m, down=True, further=True)
+    _brake(m, False)
+    self.assertEqual(["lat"], m.pop_events()[0])
+    m = _mirror()
+    _brake(m, True)
+    _brake(m, False)
+    _stalk(m, down=True, further=True)
+    self.assertEqual(["acc"], m.pop_events()[0])
+    # Terra T1: the speed as of the gesture's start decides
+    m = _mirror(0.3)
+    _stalk(m, down=True, further=True)
+    _speed(m, 10.)
+    self.assertEqual([], m.pop_events()[0])
+
+  def test_every_gesture_is_a_fresh_event(self):
+    # Terra T8: two detents in a row are two presses, however the steps split them
+    m = _mirror()
+    _stalk(m, down=True, further=True)
+    _stalk(m)
+    _stalk(m, down=True, further=True)
+    self.assertEqual(["acc", "acc"], m.pop_events()[0])
+
+  def test_every_fresh_up_is_reported(self):
+    m = _mirror()
+    _stalk(m, up=True)
+    self.assertTrue(m.pop_events()[1])
+    _stalk(m, up=True)
+    self.assertFalse(m.pop_events()[1])  # held: no new cancel
+    _stalk(m)
+    _stalk(m, up=True)
+    self.assertTrue(m.pop_events()[1])
+
+  def test_up_cancels_the_pending_gestures(self):
+    # Terra T12: UP then a gentle DOWN then UP+DOWN: the masked DOWN must not read as a gentle release
+    m = _mirror()
+    _stalk(m, up=True)
+    _stalk(m, down=True)
+    _stalk(m, down=True, up=True)
+    self.assertEqual([], m.pop_events()[0])
+    m = _mirror()
+    _stalk(m, down=True, further=True)
+    _stalk(m, up=True)
+    self.assertEqual([], m.pop_events()[0])
 
 
 class TestMk4StalkCancel(unittest.TestCase):
