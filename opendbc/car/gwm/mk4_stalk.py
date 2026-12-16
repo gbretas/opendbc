@@ -6,14 +6,17 @@ into steps:
 - the panda (safety/modes/gwm.h) keeps the coarse rules: any fresh DOWN or detent arms controls, a fresh detent with
   the brake up authorizes ACC, and every pressed brake frame, any UP, a 0xA1 cancel or a controls drop revokes it;
 - carstate judges each card step fail-closed (Mk4StalkGestures): ACC needs a fresh detent in a pull begun moving
-  (in this step and the last) in D (every gear frame of this step and the last), no pressed brake frame in the step
-  nor at the end of the one before, and no cancel in the step.
+  (every CRC-checked front-wheel sample of the step and the last of the step before) in D (every gear frame of this
+  step and the last), no pressed brake frame in the step nor at the end of the one before, and no cancel in the step.
 Both read the same frames: interface.update drops the frames whose length is not the DBC's (the panda accepts no
-other), and the CANParser drops the RX-checked ones with a bad CRC or counter, as the panda does.
-Not covered, by design (closing them needs openpilot to read the panda's authorization): a bad frame drops the panda's
-controls but not openpilot's, a gentle DOWN then re-arms the panda steering only; a frame lost between the panda and
-card; a heartbeat drop across a held pull. Each ends in the panda refusing ACC that openpilot shows (controlsMismatch),
-never the reverse.
+other), and the CANParser drops the RX-checked ones with a bad CRC, or a counter that does not follow on 0x13B / 0xA1,
+as the panda does.
+Not covered, by design (closing them needs openpilot to read the panda's authorization):
+- a bad frame drops the panda's controls but not openpilot's (controlsMismatch after 0.5 s), unless a gentle DOWN
+  re-arms the panda first: then it is steering only and drops openpilot's ACC commands with no alert;
+- a frame lost between the panda and card, or dropped as bad by both: the gesture is judged on the last good values;
+- a heartbeat drop across a pull held over ~2-3 s.
+None of them gives openpilot ACC the panda lets through: the panda is the one refusing.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ class Mk4StalkGestures:
              gear_d: bool, moving: bool) -> str | None:
     """stalk: (STALK_DOWN, STALK_FURTHER, STALK_UP) per frame of the step; brake: any pressed brake frame in it;
     brake_last: its last brake value; cancel: any UP or 0xA1 cancel in it; gear_d: every gear frame of this step and
-    the last in D; moving: above 0.5 m/s at the end of this step and the last. DOWN is also the N->D shift: a step out
+    the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s. DOWN is also the N->D shift: a step out
     of D voids the pull, its own first step included. An event keeps the eligibility of its own pull: a later pull in
     the same step (detent, release, DOWN) does not make it valid."""
     event, event_ok = None, False

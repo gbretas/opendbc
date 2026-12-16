@@ -33,9 +33,9 @@
 //                      keeps steering), any stalk UP or 0xA1 cancel and controls dropping (heartbeat, RX, relay)
 //                      revoke it. These rules are deliberately coarse: carstate's (mk4_stalk) are strictly narrower
 //                      (moving, in D, no brake or cancel anywhere in the card step) and read the same frames (same
-//                      length and CRC checks), so nothing here has to be copied into openpilot. Not covered (see
-//                      mk4_stalk): a bad frame or a heartbeat drop ends controls here but not in openpilot, and a lost
-//                      frame; each ends with this side refusing ACC openpilot shows (controlsMismatch), never the reverse.
+//                      length, CRC and counter checks), so nothing here has to be copied into openpilot. Not covered
+//                      (see mk4_stalk): a bad frame or a heartbeat drop ends controls here but not in openpilot, and a
+//                      lost frame; in each this side is the one refusing ACC, never the reverse.
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
 

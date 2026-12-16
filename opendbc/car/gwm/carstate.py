@@ -76,8 +76,8 @@ class CarState(CarStateBase):
     self.scroll_up_idle = MK4_SCROLL_DEBOUNCE    # frames since the raw UP pulse ended (saturates)
     self.scroll_down_idle = MK4_SCROLL_DEBOUNCE
     self.prev_cancel = 0
-    self.prev_drive_mode = -1
-    self.prev_v_ego_raw = 0.0  # moving needs this step and the last above 0.5 m/s: a pull begun at rest stays at rest
+    self.prev_gear_all_d = False   # every DRIVE_GEAR frame of the last step was D
+    self.prev_front_kph = 0.0      # the slower front wheel at the end of the last step
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.main]
@@ -220,14 +220,20 @@ class CarState(CarStateBase):
       # The panda arms controls_allowed on any STALK_DOWN (gwm.h, GwmSafetyFlags.OP_CRUISE).
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D (this frame and last) and the car is moving — a gear shift must not auto-engage.
-      # every gear frame of the step: N and back to D drained in one step is still a shift
-      gear_d = drive_mode == 1 and self.prev_drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
+      # every gear frame of this step and the last: N and back to D drained in one step is still a shift
+      gear_all_d = drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
+      gear_d = gear_all_d and self.prev_gear_all_d
+      # moving: every front-wheel sample of this step and the last one of the step before, above 0.5 m/s. The front
+      # wheels only: their block's CRC is the one the panda (and the CANParser) checks, the rear block's is not
+      speeds = cp.vl_all["WHEEL_SPEEDS"]
+      front_kph = min(cp.vl["WHEEL_SPEEDS"]["FRONT_LEFT_WHEEL_SPEED"], cp.vl["WHEEL_SPEEDS"]["FRONT_RIGHT_WHEEL_SPEED"])
+      front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
       # The step's DOWN gestures, judged fail-closed so that openpilot stays narrower than the panda (see mk4_stalk):
       # the last one of the step decides, as a fresh press.
       stalk = cp.vl_all["GEAR_STALK"]
       event = self.stalk_gestures.update(zip(stalk["STALK_DOWN"], stalk["STALK_FURTHER"], stalk["STALK_UP"], strict=True),
                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
-                                         cancel=cancel, gear_d=gear_d, moving=min(ret.vEgoRaw, self.prev_v_ego_raw) > 0.5)
+                                         cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5)
       gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[event] if event is not None else None
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
@@ -261,8 +267,8 @@ class CarState(CarStateBase):
       ]
       self.prev_speed_up, self.prev_speed_down = speed_up, speed_down
       self.prev_cancel = int(cancel)
-      self.prev_drive_mode = drive_mode
-      self.prev_v_ego_raw = ret.vEgoRaw
+      self.prev_gear_all_d = gear_all_d
+      self.prev_front_kph = front_kph
 
       # Available whenever in Drive and ACC not faulted — not only after stalk arm. Coupling available
       # to main_on made wrongCarMode fire for entire segments until the next engage (route 00000016:

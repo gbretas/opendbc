@@ -416,6 +416,8 @@ def gwm_basic_chksum_for_0x12B(d: bytearray) -> int:
 # The RX-checked messages' CRCs as the panda checks them (safety/modes/gwm.h gwm_compute_checksum):
 # address -> (first covered byte, xor_out); each CRC sits in the byte before the 7 bytes it covers.
 GWM_RX_CRC = {0xA1: (1, 0x2D), 0x13B: (1, 0x7F), 0x147: (9, 0x61), 0x60: (9, 0x95)}
+# the RX-checked messages whose counter the panda checks (gwm_get_counter)
+GWM_RX_COUNTER = frozenset({0xA1, 0x13B})
 
 
 def gwm_checksum(address: int, sig, d: bytearray) -> int:

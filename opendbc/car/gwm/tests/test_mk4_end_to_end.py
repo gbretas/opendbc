@@ -209,6 +209,54 @@ class TestMk4EndToEnd(unittest.TestCase):
     events = self._events(self._update(moving, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})))
     self.assertTrue((BT.setCruise, True) in events)  # moving in both steps: a fresh detent engages
 
+  @staticmethod
+  def _wheels(front, rear=None):
+    rear = front if rear is None else rear
+    return ("WHEEL_SPEEDS", 0, {"FRONT_LEFT_WHEEL_SPEED": front, "FRONT_RIGHT_WHEEL_SPEED": front,
+                                "REAR_LEFT_WHEEL_SPEED": rear, "REAR_RIGHT_WHEEL_SPEED": rear})
+
+  def _no_engage(self, *steps):
+    events = []
+    for step in steps:
+      events += self._events(self._update(*step))
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+
+  def test_a_stop_drained_inside_the_pull_step_counts(self):
+    # Astra (confirmation): every front-wheel sample of the pull's first step, not only the last
+    gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
+    for _ in range(3):
+      self._update(self._wheels(2.), gear, ("GEAR_STALK", 0, {}))
+    self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1}), self._wheels(2.)),
+                    (self._wheels(0.), gear, ("GEAR_STALK", 0, {})))
+
+  def test_rear_wheels_alone_do_not_make_the_car_move(self):
+    # Astra (confirmation): the rear block's CRC is checked by neither layer, so motion is the front wheels'
+    stopped = self._stopped_in_d()
+    for _ in range(3):
+      self._update(self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {}))
+    self._no_engage((self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})),
+                    (self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, {})))
+
+  def test_a_speed_frame_with_a_stuck_counter_does_not_make_the_car_move(self):
+    # Astra (confirmation): the panda drops 0x13B after 5 counters that do not follow; so does the CANParser
+    stopped = self._stopped_in_d()
+    counter = (self.counters[("WHEEL_SPEEDS", 0)] - 1) % 15
+
+    def stuck(kph):
+      return self.packer.make_can_msg("WHEEL_SPEEDS", 0, {**self._wheels(kph)[2], "COUNTER": counter})
+    for _ in range(4):
+      self._raw(stuck(0.))
+    ret = self._raw(stuck(36.))
+    self.assertEqual(0., ret.vEgoRaw)
+    self._no_engage((stopped[1], ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})), (stopped[1], ("GEAR_STALK", 0, {})))
+
+  def test_neutral_in_the_step_before_the_pull_voids_it(self):
+    # Astra (confirmation): every gear frame of the last step counts too, not only its last
+    car = self._moving_in_d()
+    self._update(car[0], ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}),
+                 ("GEAR_STALK", 0, {}))
+    self._no_engage((*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1})), (*car, ("GEAR_STALK", 0, {})))
+
   def test_neutral_drained_between_two_drive_frames_voids_the_pull(self):
     # Astra / Terra T13: N and back to D in one step is a shift; the gear gate reads every DRIVE_GEAR frame of the step
     car = self._moving_in_d()

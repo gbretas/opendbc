@@ -22,7 +22,7 @@ from opendbc.car.psa.psacan import psa_checksum
 from opendbc.car.rivian.riviancan import rivian_checksum
 from opendbc.car.ford.fordcan import FORD_CHECKSUM_FIELDS, ford_checksum
 from opendbc.car.mg.mgcan import mg_checksum
-from opendbc.car.gwm.gwmcan import GWM_RX_CRC, gwm_checksum, gwm_setup_signal
+from opendbc.car.gwm.gwmcan import GWM_RX_COUNTER, GWM_RX_CRC, gwm_checksum, gwm_setup_signal
 
 
 class SignalType:
@@ -250,6 +250,7 @@ class ChecksumState:
   ignore_counter: bool = False
   checksum_pattern: str = r"^CHECKSUM$"
   checksum_fields: dict[int, tuple[str, ...]] | None = None
+  counter_fields: frozenset[int] | None = None  # the addresses whose COUNTER is checked (None: all)
 
 
 def get_checksum_state(dbc_name: str) -> ChecksumState | None:
@@ -291,10 +292,10 @@ def get_checksum_state(dbc_name: str) -> ChecksumState | None:
   elif dbc_name == "mg":
     return ChecksumState(SignalType.MG_CHECKSUM, mg_checksum, mg_setup_signal, checksum_pattern=r"Chksm|^ChLKARespToqPVHSC2$")
   elif dbc_name.startswith("gwm_haval_h6_"):
-    # the panda's RX-checked msgs: the packer fills their CRCs and counters. carstate drops a frame with a bad CRC, as the
-    # panda does, so the stalk gestures judge the same frames (car/gwm/mk4_stalk.py). Counters stay unchecked: the panda
-    # counts only 0x13B and 0xA1, and other msgs' COUNTER (BRAKE2) does not run 0-14
-    return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, ignore_counter=True,
+    # the panda's RX-checked msgs: the packer fills their CRCs and counters, and carstate drops the frames the panda drops
+    # (bad CRC, or a counter that does not follow), so the stalk gestures judge the same frames (car/gwm/mk4_stalk.py).
+    # Counters only where the panda counts them (0x13B, 0xA1): other msgs' COUNTER (BRAKE2) does not run 0-14
+    return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, counter_fields=GWM_RX_COUNTER,
                          checksum_pattern=r"^(CRC_X2D|CRC_X7F|B_CRC_X61|CRC2)$", checksum_fields={addr: () for addr in GWM_RX_CRC})
   elif dbc_name == "rivian_primary_actuator":
     return ChecksumState(SignalType.RIVIAN_CHECKSUM, rivian_checksum, rivian_setup_signal, checksum_pattern=r"_Checksum$")
@@ -310,5 +311,5 @@ def set_signal_type(sig: Signal, chk: ChecksumState | None, dbc_name: str, line_
         (chk.checksum_fields is None or address in chk.checksum_fields)):
       sig.type = chk.checksum_type
       sig.calc_checksum = chk.calc_checksum
-    elif sig.name == "COUNTER":
+    elif sig.name == "COUNTER" and (chk.counter_fields is None or address in chk.counter_fields):
       sig.type = SignalType.COUNTER
