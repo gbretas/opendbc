@@ -32,7 +32,7 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertEqual("acc", self.step(GENTLE, DETENT))  # back to gentle and on to the detent again, still held
 
   def test_only_the_exact_detent_byte_is_a_detent(self):
-    # Astra: 0xC7 has no checksum or counter, so DOWN and FURTHER without their complements (0x5B, 0x7A, ...) or
+    # Astra: 0xC7's CRC and counter go unchecked, so DOWN and FURTHER without their complements (0x5B, 0x7A, ...) or
     # FURTHER_UP (0x3C) are no detent, as in the panda
     for position in range(256):
       with self.subTest(position=hex(position)):
@@ -74,10 +74,28 @@ class TestMk4StalkGestures(unittest.TestCase):
   def test_up_with_down_is_a_cancel_not_a_gesture(self):
     self.assertIsNone(self.step(0x7A, cancel=True))
     self.assertIsNone(self.step(REST))
-    # as in the panda, a byte the lever never sends is no DOWN at all: the next DOWN is a fresh pull
+    # a byte the lever never sends needs a valid release before the next pull
     self.step(0x6B, cancel=True)
     self.step(GENTLE)
+    self.assertIsNone(self.step(DETENT))
+    self.step(REST)
+    self.step(GENTLE)
     self.assertEqual("acc", self.step(DETENT))
+
+  def test_a_byte_the_lever_never_sends_cannot_hide_a_shift(self):
+    # Astra (confirmation 2): [N, 5B] [D] x4 [D, 5A] engaged: skipping 5B lost the shift's DOWN, so the 5A in D looked
+    # like a fresh pull. A byte the lever never sends counts as DOWN held: the next pull needs a valid release
+    for position in range(256):
+      with self.subTest(position=hex(position)):
+        self.setUp()
+        self.step(position, gear_d=False, cancel=bool(position & 0x20))
+        self.step(gear_d=False)
+        for _ in range(3):
+          self.step()
+        want = "acc" if position in (REST, UP, FURTHER_UP) else None
+        self.assertEqual(want, self.step(DETENT))
+        self.step(REST)
+        self.assertEqual("acc", self.step(GENTLE, DETENT))  # a valid release, then a fresh pull, always works
 
   def test_a_pull_with_a_step_out_of_d_counts_for_nothing(self):
     # Terra T13 / Astra: DOWN is also the N->D shift; N in any step of the pull voids it, its first step included

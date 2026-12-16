@@ -238,7 +238,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_only_the_exact_detent_byte_engages(self):
-    # Astra: 0xC7 has no checksum or counter, so a byte with the DOWN and FURTHER bits but not their complements
+    # Astra: 0xC7's CRC and counter go unchecked, so a byte with the DOWN and FURTHER bits but not their complements
     # (0x5B, 0x7A, ...) is no detent
     for position in range(256):
       self._reset_safety_hooks()
@@ -285,7 +285,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertFalse(self.safety.get_controls_allowed())
 
   def test_up_and_down_together_disarm(self):
-    # 0xC7 has no checksum/counter: a corrupt frame with both bits set must not arm (cancel wins)
+    # 0xC7's CRC and counter go unchecked: a corrupt frame with both bits set must not arm (cancel wins)
     self._rx(self._gear_stalk_msg(False))
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_UP": 1, "STALK_FURTHER": 1}))
     self.assertFalse(self.safety.get_controls_allowed())
@@ -662,7 +662,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         for _ in range(rng.choice((0, 1, 1, 1, 2, 3, 5))):
           kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed", "cancel", "short", "gear"))
           if kind == "stalk":
-            # the lever's codes, and now and then any byte (no checksum on 0xC7)
+            # the lever's codes, and now and then any byte (0xC7's CRC goes unchecked)
             position = rng.choice((STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER))
             self._send(model, "GEAR_STALK", {"GEAR_STALK_POSITION": position if rng.random() < 0.9 else rng.randrange(256)})
           elif kind == "brake":

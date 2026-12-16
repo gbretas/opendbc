@@ -89,7 +89,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return frames
 
   def test_up_and_down_in_one_frame_is_a_cancel_not_a_gesture(self):
-    # 0xC7 has no checksum: a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
+    # 0xC7's CRC goes unchecked: a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
     car = self._moving_in_d()
     events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1, "STALK_UP": 1})))
     self.assertFalse((BT.setCruise, True) in events)
@@ -229,7 +229,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT)), (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
 
   def test_a_malformed_detent_byte_engages_nothing(self):
-    # Astra (round 4): DOWN and FURTHER without their complements is no detent (0xC7 has no checksum), as in the panda
+    # Astra (round 4): DOWN and FURTHER without their complements is no detent (0xC7's CRC goes unchecked), as in the panda
     car = self._moving_in_d()
     for position in (0x5B, 0x58, 0x7A, 0xDA, 0x5E):
       self._no_engage((*car, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position})), (*car, ("GEAR_STALK", 0, REST)))
@@ -245,6 +245,19 @@ class TestMk4EndToEnd(unittest.TestCase):
                  (no_brake, ("GEAR_STALK", 0, REST))):
       events = self._events(self._update(*car, *step))
       self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+
+  def test_a_corrupt_first_down_cannot_hide_a_shift_into_d(self):
+    # Astra (confirmation 2): [N, 5B] [D] x4 [D, 5A] [D, 0F] engaged ACC: the shift's first DOWN was a corrupt byte
+    for first in (0x5B, 0x1A):
+      with self.subTest(first=hex(first)):
+        self._ci()
+        speed = self._wheels(7.2)
+        neutral, drive = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
+        for _ in range(5):
+          self._update(speed, neutral, ("GEAR_STALK", 0, REST))
+        steps = [(speed, neutral, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": first}))] + [(speed, drive)] * 4
+        steps += [(speed, drive, ("GEAR_STALK", 0, DETENT))] + [(speed, drive)] * 4 + [(speed, drive, ("GEAR_STALK", 0, REST))]
+        self._no_engage(*steps)
 
   def test_rear_wheels_alone_do_not_make_the_car_move(self):
     # Astra (confirmation): the rear block's CRC is checked by neither layer, so motion is the front wheels'

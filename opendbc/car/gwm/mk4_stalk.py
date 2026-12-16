@@ -32,8 +32,8 @@ from collections.abc import Iterable
 
 # GEAR_STALK_POSITION as the lever sends it (route fa): each of the DOWN / UP / FURTHER bits comes with its complement.
 # 0xC7's CRC algorithm is unknown and its counter is not checked (in either layer), so a byte the lever never sends
-# changes nothing here or in the panda (gwm.h): it is no detent, and no release of a held one. Any UP bit still cancels
-# (carstate's `cancel`, the panda's STALK_UP).
+# is no detent and no release of a held one, here and in the panda (gwm.h); carstate also takes it as DOWN held. Any
+# UP bit still cancels (carstate's `cancel`, the panda's STALK_UP).
 MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
 MK4_STALK_CODES = (MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP)
 
@@ -61,6 +61,9 @@ class Mk4StalkGestures:
     detent_ok = False  # a fresh detent in this step, from an eligible pull
     for position in stalk:
       if position not in MK4_STALK_CODES:
+        # no detent and no release of a held one (detent_prev kept). It counts as DOWN held: it may hide a pull's first
+        # DOWN (the N->D shift), so the next pull needs a valid release first
+        self.down_prev = True
         continue
       down = position in (MK4_STALK_GENTLE, MK4_STALK_DETENT)
       detent = position == MK4_STALK_DETENT
