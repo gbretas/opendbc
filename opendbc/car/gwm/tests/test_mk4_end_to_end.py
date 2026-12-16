@@ -1,0 +1,260 @@
+"""MK4 end to end: the real CarInterface.update / apply with capnp structs and packed CAN frames.
+
+Most GWM tests drive one helper on an object built with __new__. The stalk-UP cancel was lost on the road (route 1ec
+74:25, controlsMismatch alarm) by a capnp aliasing bug in the interface wiring that every one of those tests passed;
+these go through the same path card.py does.
+"""
+import unittest
+
+from collections import Counter
+
+from opendbc.can.dbc import SignalType
+from opendbc.can.packer import CANPacker
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.gwm.carstate import MK4_CRUISE_LONG_PRESS
+from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
+from opendbc.car.gwm.values import CAR
+
+BT = structs.CarState.ButtonEvent.Type
+DBC = 'gwm_haval_h6_mk4_generated'
+
+
+class TestMk4EndToEnd(unittest.TestCase):
+  def _ci(self, alpha_long=True):
+    CP = CarInterface.get_params(CAR.GWM_HAVAL_H6_MK4, gen_empty_fingerprint(), [], alpha_long, False, False)
+    self.CI = CarInterface(CP)
+    self.packer = CANPacker(DBC)
+    self.t = 0
+    self.counters: Counter = Counter()
+    self._update()  # carstate's first read subscribes the parsers to each message; frames before that are dropped
+    return self.CI
+
+  def setUp(self):
+    self._ci()
+
+  def _update(self, *msgs):
+    """One card step: msgs are (name, bus, values) frames, all drained in this step. COUNTER signals count up per
+    message, as on the car (the parser drops a frame whose counter does not follow)."""
+    self.t += 10_000_000
+    frames = []
+    for name, bus, values in msgs:
+      values = dict(values)
+      for sig in self.packer.dbc.name_to_msg[name].sigs.values():
+        if sig.type == SignalType.COUNTER:
+          values[sig.name] = self.counters[(name, bus)] % 16
+      self.counters[(name, bus)] += 1
+      frames.append(self.packer.make_can_msg(name, bus, values))
+    return self.CI.update([(self.t, frames)])
+
+  def _apply(self, lat_active=False, angle=0.0, enabled=None, left_blinker=False):
+    CC = structs.CarControl.new_message()
+    CC.enabled = lat_active if enabled is None else enabled
+    CC.latActive = lat_active
+    CC.leftBlinker = left_blinker  # controlsd: openpilot's lane change state toward the left
+    CC.actuators.steeringAngleDeg = angle
+    return self.CI.apply(CC.as_reader(), self.t)[1]  # card hands the carcontroller a reader (sm['carControl'])
+
+  @staticmethod
+  def _events(ret):
+    return [(b.type, b.pressed) for b in ret.buttonEvents]
+
+  def test_light_stalk_up_is_a_cancel_next_to_a_personality_pulse(self):
+    # the dash (3) differs from the personality (1), so this same step also appends a gap-adjust pulse
+    self.CI.current_personality = 1
+    ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
+    self.assertIn((BT.cancel, True), self._events(ret))
+    self.assertIn((BT.gapAdjustCruise, True), self._events(ret))
+
+  def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
+    ret = self._update(("GEAR_STALK", 0, {"STALK_UP": 1}), ("GEAR_STALK", 0, {"STALK_UP": 0}))
+    self.assertIn((BT.cancel, True), self._events(ret))
+
+  def test_no_personality_pulses_without_openpilot_long(self):
+    self._ci(alpha_long=False)
+    self.CI.current_personality = 1
+    for _ in range(100):
+      ret = self._update(("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
+      self.assertNotIn(BT.gapAdjustCruise, [t for t, _ in self._events(ret)])
+
+  def test_idle_steer_pair_even_when_the_camera_asserts_0x3f(self):
+    # routes 1d4/1e8/1ec: the camera's own 0x3f, copied with our angle, was blocked by the panda (~700-1000/drive)
+    self._update(("STEER_CMD", 2, {"EPS_LKAS_ANGLE_ENABLE": 0x3F, "EPS_LKAS_ANGLE_CFG": 0xE5}))
+    steer = [dat for addr, dat, bus in self._apply(lat_active=False) if addr == 0x12B and bus == 0]
+    self.assertEqual(len(steer), 1)
+    self.assertEqual((steer[0][21], steer[0][22]), (0x1F, 0x81))
+
+  def _drive(self, kph, tq=0., angle=0., n=1):
+    """n card steps at kph with driver torque tq; openpilot asks to steer at `angle`. Returns lat_active_out per step."""
+    ws = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    out = []
+    for _ in range(n):
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, ws))
+      self._apply(lat_active=True, angle=angle)
+      out.append(self.CI.CC.lat_active_out)
+    return out
+
+  def test_latch_gets_kph_and_the_commanded_angle(self):
+    # carcontroller wiring of rule 4: speed in kph (100 kph >= 40) and actuators.steeringAngleDeg as the command
+    self._drive(100., n=5)
+    self.assertGreater(self.CI.CS.out.vEgoRaw * 3.6, 90.)
+    self._drive(100., tq=250.)                                    # grab
+    self.assertFalse(any(self._drive(100., tq=70., angle=10., n=300)))  # hand on, openpilot 10 deg away: still the driver's
+    self.assertTrue(self._drive(100., tq=70., n=150)[-1])          # openpilot agrees with the wheel: hold runs out
+
+  def test_lane_change_nudge_starts_the_change_and_keeps_openpilot_steering(self):
+    ws = {f"{s}_WHEEL_SPEED": 80. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+
+    def step(tq, blink, lc):
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": tq}), ("WHEEL_SPEEDS", 0, ws),
+                         ("LIGHTS", 0, {"LEFT_TURN_SIGNAL": int(blink)}))
+      self._apply(lat_active=True, left_blinker=lc)
+      return ret
+    for _ in range(5):
+      step(0., True, True)
+    # carstate: a 120 nudge toward the left blinker held 0.1 s is steeringPressed (DesireHelper starts the change);
+    # a one-frame blip is not (Fable review), and neither is the same torque against the blinker
+    self.assertFalse(step(120., True, True).steeringPressed)
+    step(0., True, True)
+    self.assertTrue([step(120., True, True).steeringPressed for _ in range(10)][-1])
+    for _ in range(3):
+      step(0., True, True)
+    self.assertFalse(any(step(-120., True, True).steeringPressed for _ in range(12)))
+    # carcontroller: a sustained 180 nudge does not hand the wheel to the driver while the lane change is on
+    for _ in range(100):
+      step(180., True, True)
+    self.assertTrue(self.CI.CC.lat_active_out)
+    # below lane change speed the blinker is a turn: 120 is not pressed
+    ws_slow = {f"{s}_WHEEL_SPEED": 20. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    for _ in range(3):
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": 0.}), ("WHEEL_SPEEDS", 0, ws_slow),
+                         ("LIGHTS", 0, {"LEFT_TURN_SIGNAL": 1}))
+    for _ in range(3):
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": 120.}), ("WHEEL_SPEEDS", 0, ws_slow),
+                         ("LIGHTS", 0, {"LEFT_TURN_SIGNAL": 1}))
+    self.assertFalse(ret.steeringPressed)
+    for _ in range(5):
+      step(0., True, True)
+    # without openpilot's lane change (blinker only, assist not on), the same push is a takeover
+    for _ in range(20):
+      step(180., True, False)
+    self.assertFalse(self.CI.CC.lat_active_out)
+
+  def test_authority_byte_waits_for_the_eps_before_ramping(self):
+    # the OEM camera holds 3F/81 until A_RX = 1 (route 1d4--12: 4 frames)
+    cfg = []
+    for _ in range(10):
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 2}))
+      cfg += [dat[22] for addr, dat, bus in self._apply(lat_active=True) if addr == 0x12B and bus == 0]
+    self.assertTrue(all(c == 0x81 for c in cfg))
+    for _ in range(4):
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1}))
+      cfg += [dat[22] for addr, dat, bus in self._apply(lat_active=True) if addr == 0x12B and bus == 0]
+    self.assertGreater(cfg[-1], 0x81)
+
+  def test_authority_byte_ramp_does_not_stall_on_an_a_rx_dip(self):
+    cfg = []
+    for rx in [1] * 6 + [2] * 6 + [1] * 60:
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": rx}))
+      cfg += [dat[22] for addr, dat, bus in self._apply(lat_active=True) if addr == 0x12B and bus == 0]
+    self.assertTrue(all(b > a for a, b in zip(cfg[1:], cfg[2:], strict=False) if b < 0xE5))  # strictly rising once started
+    self.assertEqual(cfg[-1], 0xE5)
+
+  def test_authority_byte_ramps_like_the_oem_camera(self):
+    # routes 1d4 12:18 / 1c8 33:34: 0x3F with 0x81 first, then +4 per 20 ms frame to 0xE5; idle drops straight to 0x81
+    cfg = []
+    for _ in range(80):
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1}))
+      cfg += [(dat[21], dat[22]) for addr, dat, bus in self._apply(lat_active=True) if addr == 0x12B and bus == 0]
+    self.assertEqual(cfg[0], (0x3F, 0x81))
+    self.assertEqual([c for _, c in cfg[:4]], [0x81, 0x85, 0x89, 0x8D])
+    self.assertEqual(cfg[25], (0x3F, 0xE5))
+    self.assertTrue(all(c == (0x3F, 0xE5) for c in cfg[25:]))
+    idle = [dat for addr, dat, bus in self._apply(lat_active=False) + self._apply(lat_active=False) if addr == 0x12B and bus == 0]
+    self.assertEqual((idle[0][21], idle[0][22]), (0x1F, 0x81))
+
+  SCROLL = {BT.accelCruise: "AP_INCREASE_SPEED_COMMAND", BT.decelCruise: "AP_DECREASE_SPEED_COMMAND"}
+
+  def _scroll_held(self, button, pattern):
+    """Frames the synthetic press is held for a raw wheel pattern: one entry per 10 ms step, an int (one frame) or a
+    list (frames drained together). One click holds MK4_SCROLL_HOLD frames (one 5 km/h step); each extra click adds a
+    long-press cycle."""
+    held, pressed = 0, False
+    for raw in pattern + [0] * 200:
+      frames = raw if isinstance(raw, list) else [raw]
+      ret = self._update(*[("WHEEL_ACC_BUTTONS", 0, {self.SCROLL[button]: r}) for r in frames])
+      for b in ret.buttonEvents:
+        if b.type == button:
+          pressed = b.pressed
+      held += pressed
+    return held
+
+  def test_scroll_pulses_49_ms_apart_are_one_click(self):
+    # route 1f9 188 s: the camera stepped once (55->50) for two pulses 49 ms apart, openpilot twice (55->45)
+    for button in self.SCROLL:
+      one = self._scroll_held(button, [1] * 5)
+      self.assertEqual(self._scroll_held(button, [1] * 5 + [0] * 5 + [1] * 5), one, button)
+
+  def test_scroll_pulses_455_ms_apart_are_two_clicks(self):
+    for button in self.SCROLL:
+      one = self._scroll_held(button, [1] * 5)
+      self.assertEqual(self._scroll_held(button, [1] * 5 + [0] * 45 + [1] * 5), one + MK4_CRUISE_LONG_PRESS, button)
+
+  def test_click_drained_with_its_release_in_one_step_counts(self):
+    # Neon S4: a click is one 0x254 frame; [1, 0] in one card step read 0 from vl
+    for button in self.SCROLL:
+      self.assertEqual(self._scroll_held(button, [[1, 0]]), self._scroll_held(button, [1]), button)
+
+  def test_click_on_the_frame_the_hold_runs_out_adds_one_step(self):
+    # Neon S5: it reloaded a fresh hold on top of the running press, +4 frames per click until one click made two steps
+    for button in self.SCROLL:
+      one = self._scroll_held(button, [1])
+      self.assertEqual(self._scroll_held(button, [1] + [0] * (one - 1) + [1]), one + MK4_CRUISE_LONG_PRESS, button)
+
+  def _engage(self):
+    for _ in range(2):
+      self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1}))
+      self._apply(lat_active=True)
+    self.assertTrue(self.CI.CC.lat_active_out)
+
+  def _eps_not_obeying(self, frames, desired, enabled=True):
+    """controlsd's loop: latActive drops while carState reports the fault (controlsd.py CC.latActive)."""
+    ret = None
+    faults = []
+    for _ in range(frames):
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 2}))
+      faults.append(ret.steerFaultTemporary)
+      self._apply(lat_active=enabled and not ret.steerFaultTemporary, angle=desired, enabled=enabled)
+    return ret, faults
+
+  def test_eps_not_obeying_hands_off_raises_a_fault(self):
+    # wheel at 0, plan at 10 deg, EPS refusing, no driver torque: the steering stopped and nothing said so
+    self._engage()
+    self.assertFalse(self._eps_not_obeying(MK4_EPS_FAULT_FRAMES, 10.0)[0].steerFaultTemporary)
+    # held through the 3 s soft disable, though latActive dropped and stopped the counter
+    _, faults = self._eps_not_obeying(300, 10.0)
+    self.assertTrue(all(faults[5:]))
+    # selfdrived disengaged: the fault clears so the next engage starts fresh
+    self.assertFalse(any(self._eps_not_obeying(3, 10.0, enabled=False)[1][1:]))
+
+  def test_eps_not_obeying_on_the_plan_is_not_a_fault(self):
+    # the spurious highway A_RX=2 (route 103): the wheel stays on the plan
+    self._engage()
+    self.assertFalse(any(self._eps_not_obeying(MK4_EPS_FAULT_FRAMES * 3, 0.5)[1]))
+
+  def test_wheel_left_idle_while_the_driver_turns_is_not_a_fault(self):
+    # the driver took a corner (one firm grab) and lets it unwind with light hands at 200 deg: the carcontroller leaves the
+    # wheel idle until it is back near center, so the EPS does not obey and the wheel is far off the plan; with
+    # CC.latActive still on that read as a fault after ~3 s (the 1.5 s grab hold-off + 1.5 s count).
+    self._engage()
+    stalk = {"STEERING_ANGLE": 200., "STEERING_DIRECTION": 0}
+    self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1, "B_RX_DRIVER_TORQUE": 250}), ("STEER_AND_AP_STALK", 0, stalk))
+    self._apply(lat_active=True)
+    for _ in range(MK4_EPS_FAULT_FRAMES * 3):
+      ret = self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 2}), ("STEER_AND_AP_STALK", 0, stalk))
+      self.assertFalse(ret.steerFaultTemporary)
+      self._apply(lat_active=True)
+      self.assertFalse(self.CI.CC.lat_active_out)
+
+
+if __name__ == "__main__":
+  unittest.main()
