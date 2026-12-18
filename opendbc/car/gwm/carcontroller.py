@@ -32,9 +32,9 @@ MK4_HANDS_ON_ANGLE_GAIN = 8    # extra spoofed torque per deg of |apply_angle| (
 # MK4 lat_active (driver override hold, wheel handed back near center): see mk4_lat_latch.py
 # MK4 HUD: below this speed controlsd drops latActive (standstill), but the LKAS icon stays on while engaged.
 MK4_HUD_STANDSTILL_SPEED = 0.5  # m/s (controlsd standstill gate is 0.3)
-# The cluster shows the camera's own set speed (0x2AB b22), which moves 5 km/h per wheel scroll click (route 1e8:
-# 50->55->60->65; off-grid values go to the next multiple of 5). When openpilot raises its set speed on its own
-# (gas-pedal release), inject UP clicks (0x254, one frame each, as a real click) to the camera until it catches up.
+# The camera's own set speed (0x2AB b22) moves 5 km/h per wheel scroll click (route 1e8: 50->55->60->65; off-grid values go
+# to the next multiple of 5). When openpilot raises its set speed on its own (gas-pedal release), inject UP clicks (0x254, one
+# frame each, as a real click) to the camera until it catches up.
 MK4_SPEED_SYNC_STEP = 5            # kph per camera click
 MK4_SPEED_SYNC_GAP_FRAMES = 40     # 0.4 s between clicks: the camera's 10 Hz 0x2AB shows each step first
 MK4_SPEED_SYNC_MAX_CLICKS = 25     # per target set speed, in case the camera ignores the clicks
@@ -156,13 +156,20 @@ class CarController(CarControllerBase):
     self.enabled_prev = CC.enabled
     self.long_active_prev = CC.longActive
 
+  @staticmethod
+  def set_speed_kph(CC) -> int | None:
+    """openpilot's set speed as the cluster draws it, None while there is none."""
+    kph = int(round(float(CC.hudControl.setSpeed) * CV.MS_TO_KPH)) if CC.hudControl.speedVisible else 0
+    return kph if 0 < kph < 200 else None
+
   def acc_cluster_args(self, CC) -> dict:
-    """Arguments for create_acc_cluster_mk4: the camera's frame as is while ACC is engaged, gas override included;
+    """Arguments for create_acc_cluster_mk4: ICC with openpilot's set speed while ACC is engaged, gas override included;
     otherwise the ICC icon hidden and the quiet-cancel masks."""
     return dict(
       active=bool(CC.longActive or self.acc_gas_override),
       cancel_demote=self.cancel_demote_frames > 0,
       hide_exit_chime=self.exit_chime_frames > 0,
+      set_speed_kph=self.set_speed_kph(CC),
     )
 
   # card.py publishes why steering is held off (gwmLatState) from these
@@ -245,12 +252,10 @@ class CarController(CarControllerBase):
     catches up with openpilot's after a gas-pedal raise. Armed only when openpilot's own set speed rises: a driver
     scroll moves the camera ~0.5 s before openpilot (carstate long-press stretch), so a DOWN click must not be undone,
     and a stale set speed on re-engage must not click. Clicks only while ACC is engaged and the camera is activated."""
-    hud = CC.hudControl
-    op_kph = int(round(float(hud.setSpeed) * CV.MS_TO_KPH)) if hud.speedVisible else 0
-    valid = 0 < op_kph < 200
+    op_kph = self.set_speed_kph(CC)
     cam_next = (acc_stock_raw[22] // MK4_SPEED_SYNC_STEP + 1) * MK4_SPEED_SYNC_STEP
     self.speed_sync_gas_recent = MK4_SPEED_SYNC_GAS_FRAMES if gas_pressed else max(0, self.speed_sync_gas_recent - 1)
-    if valid:
+    if op_kph is not None:
       if self.speed_sync_last_op is not None and op_kph != self.speed_sync_last_op:
         # arm only when openpilot rose and the camera is behind (a driver UP click moves the camera first)
         # and only right after the gas pedal: a delayed wheel-UP step must not arm (Terra T1: UP then a quick DOWN
@@ -274,7 +279,7 @@ class CarController(CarControllerBase):
       self.speed_sync_wait -= 1
       return False
     cam_active = ((acc_stock_raw[18] >> 3) & 0x7) == 3
-    if not (self.speed_sync_armed and valid and CC.longActive and cam_active and not gas_pressed):
+    if not (self.speed_sync_armed and op_kph is not None and CC.longActive and cam_active and not gas_pressed):
       return False
     if cam_next > op_kph or self.speed_sync_clicks >= MK4_SPEED_SYNC_MAX_CLICKS:
       self.speed_sync_armed = False
@@ -408,9 +413,9 @@ class CarController(CarControllerBase):
     elif self.frame % 5 == 0:
       can_sends.append(gwmcan.create_hud_command(self.packer, self.CAN, CS.hud_stock_values, self.hud_steer_required(CC, CS)))
 
-    # MK4 OP_CRUISE: re-TX the camera's ACC (0x2AB, 10 Hz) onto main, which the panda blocks (relay slot): as is while
-    # ACC is engaged, masked otherwise (create_acc_cluster_mk4). The cluster follows openpilot's set speed through the
-    # camera's own, clicked up to it (speed_sync_click).
+    # MK4 OP_CRUISE: the camera's ACC (0x2AB, 10 Hz) onto main, which the panda blocks (relay slot): with openpilot's set
+    # speed while ACC is engaged, masked otherwise (create_acc_cluster_mk4). The camera's own set speed is clicked up to
+    # openpilot's (speed_sync_click), so that most frames go out untouched.
     if self.is_mk4 and self.CP.openpilotLongitudinalControl:
       can_sends += [gwmcan.create_acc_cluster_mk4(self.CAN, stock_raw, **self.acc_cluster_args(CC)) for stock_raw in CS.acc_stock_raws]
       if CS.acc_stock_raw is not None and self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):

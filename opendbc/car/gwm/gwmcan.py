@@ -271,35 +271,30 @@ def create_speed_up_click_mk4(CAN: CanBus):
 
 
 def create_acc_cluster_mk4(CAN: CanBus, acc_stock_raw: bytes, active: bool = False, cancel_demote: bool = False,
-                          hide_exit_chime: bool = False):
-  """Re-TX the camera's ACC (0x2AB) onto the main bus for the OEM cluster (the panda blocks the camera's own frame).
+                          hide_exit_chime: bool = False, set_speed_kph: int | None = None):
+  """MK4: the camera's ACC (0x2AB) for the cluster; the panda blocks the camera's own frame.
 
-  While ACC is engaged (gas override included) the camera's frame goes byte-for-byte. It ends in a freshness counter
-  and a 48-bit MAC (b56..63) we cannot recompute, and the cluster drew the ICC icon / Vmax only in the sessions where
-  our engaged frames matched the camera's (routes 1c8/1c9/1d4/1e6). Whether the cluster really checks the MAC is not
-  proven (route 1b5: an edited frame did silence the exit alarm); passing the frame through is the simple choice.
+  ACC engaged (gas override included): the camera's frame with openpilot's set speed in byte 22, the one the cluster draws.
+  With no set speed, or the same one, the frame goes byte for byte, the MAC in bytes 56-63 still valid.
 
-  Otherwise (openpilot off or steering only) the frame is masked, with its CRC1 (byte16 = crc8(bytes[17:24], xor=0x40),
-  600/600 frames, route 00000008) recomputed:
-    b21 low 3 bits (dashes) = 0: OEM "disabled", no ICC icon (the camera keeps reporting "available" with a frozen
-      set speed, which the cluster draws as ICC on); the state byte is left alone, so nothing new chimes.
-    cancel_demote: b18 0x0a -> 0x12, see CarController.update_quiet_cancel.
-    hide_exit_chime: b17 0x04 cleared, see CarController.update_quiet_cancel.
-  """
-  if active:
-    return 0x2AB, bytes(acc_stock_raw), CAN.main
+  Otherwise (openpilot off or steering only), masked:
+    byte 21 low 3 bits (follow dashes) 0: no ICC icon. The camera keeps reporting "available" with a frozen set speed.
+    cancel_demote: byte 18 state 1 -> 2, see CarController.update_quiet_cancel
+    hide_exit_chime: byte 17 bit 2 cleared, see CarController.update_quiet_cancel
+
+  Byte 16 is the CRC of bytes 17-23."""
   b = bytearray(acc_stock_raw)
-  if cancel_demote:
-    # Quiet-cancel grace (~2 s after disengage): the camera steps 0x1a -> 0x0a (~0.1 s) -> 0x12
-    # (~1.7 s) and the cluster dual-beeps — one beep per transition (routes 1f/20, identical with
-    # or without blinker). Overwrite the standby step and land directly on the camera's final
-    # state 2 so the cluster sees a single activated->0x12 transition.
-    b[18] = (b[18] & ~0x3F) | 0x12
-  b[21] &= ~0x07
-  if hide_exit_chime:
-    # b17 0x04 = camera's "ACC exited" notice; the cluster chimes on it (see CarController.update_quiet_cancel)
-    b[17] &= ~0x04
-  b[16] = checksum(bytes(b[17:24]), 0x40)
+  if active:
+    if set_speed_kph is not None:
+      b[22] = set_speed_kph
+  else:
+    if cancel_demote:
+      b[18] = (b[18] & ~0x3F) | 0x12
+    b[21] &= ~0x07
+    if hide_exit_chime:
+      b[17] &= ~0x04
+  if b != acc_stock_raw:
+    b[16] = checksum(b[17:24], 0x40)
   return 0x2AB, bytes(b), CAN.main
 
 
