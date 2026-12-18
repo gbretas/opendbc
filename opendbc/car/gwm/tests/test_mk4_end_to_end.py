@@ -4,6 +4,7 @@ Most GWM tests drive one helper on an object built with __new__. The stalk-UP ca
 74:25, controlsMismatch alarm) by a capnp aliasing bug in the interface wiring that every one of those tests passed;
 these go through the same path card.py does.
 """
+import random
 import unittest
 
 from collections import Counter
@@ -29,6 +30,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.CI = CarInterface(CP)
     self.packer = CANPacker(DBC)
     self.t = 0
+    self.camera = True
     self.counters: Counter = Counter()
     self._update()  # carstate's first read subscribes the parsers to each message; frames before that are dropped
     return self.CI
@@ -48,8 +50,8 @@ class TestMk4EndToEnd(unittest.TestCase):
           values[sig.name] = self.counters[(name, bus)] % (sig.max_counter + 1)
       self.counters[(name, bus)] += 1
       frames.append(self.packer.make_can_msg(name, bus, values))
-    if not any(name == "STEER_CMD" for name, _, _ in msgs):  # the camera is always there, patched and sent on
-      frames.append(self.packer.make_can_msg("STEER_CMD", 2, {}))
+    if self.camera and self.t % 20_000_000 == 0:  # its 50 Hz
+      frames += [self.packer.make_can_msg(name, 2, {}) for name in ("STEER_CMD", "ACC_CMD") if not any(name == m[0] for m in msgs)]
     return self.CI.update([(self.t, frames)])
 
   def _apply(self, lat_active=False, angle=0.0, enabled=None, left_blinker=False):
@@ -359,6 +361,43 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertEqual(len(steer), 1)
     self.assertEqual((steer[0][21], steer[0][22]), (0x1F, 0x81))
 
+  def _camera_frame(self, addr, k):
+    # the camera's counters and its SecOC trailer: a freshness value (+4 per frame) and 6 MAC bytes
+    dat = bytearray(64)
+    for i in ((15, 23) if addr == 0x12B else (7, 15, 23, 31)):
+      dat[i] = k % 15
+    dat[56:58] = (4 * k & 0xFFFF).to_bytes(2, "big")
+    dat[58:] = bytes((k * 37 + i) & 0xFF for i in range(6))
+    return addr, bytes(dat), 2
+
+  def test_each_camera_frame_goes_out_exactly_once(self):
+    # a jittery 50 Hz camera drifting against the 100 Hz loop gives 0, 1 or 2 frames per step: on route 000000c9 (nGoline)
+    # sending the last one on every second step repeated and skipped freshness values, and the EPS let go for 10 s
+    rng = random.Random(0)
+    cam_t, k = 0., 0
+    sent: dict[int, list[bytes]] = {0x12B: [], 0x143: []}
+    for step in range(1, 2001):
+      frames = []
+      while cam_t < step * 10.:
+        frames += [self._camera_frame(addr, k) for addr in sent]
+        cam_t += 20.06 + rng.uniform(-3., 3.)
+        k += 1
+      self._raw(*frames)
+      for addr, dat, bus in self._apply(lat_active=True):
+        if bus == 0 and addr in sent:
+          sent[addr].append(dat)
+    self.assertGreater(k, 900)
+    for addr, dats in sent.items():
+      self.assertEqual([self._camera_frame(addr, i)[1][56:] for i in range(k)], [d[56:] for d in dats], hex(addr))
+    self.assertEqual([(i + 1) % 15 for i in range(k)], [d[15] & 0x0F for d in sent[0x12B]])
+
+  def test_nothing_is_sent_before_or_between_camera_frames(self):
+    self.camera = False
+    for frames in ([], [self._camera_frame(0x12B, 0), self._camera_frame(0x143, 0)], [], []):
+      self._raw(*frames)
+      sent = [addr for addr, _, bus in self._apply(lat_active=True) if bus == 0 and addr in (0x12B, 0x143)]
+      self.assertEqual([addr for addr, _, _ in frames], sent)
+
   def _drive(self, kph, tq=0., angle=0., n=1):
     """n card steps at kph with driver torque tq; openpilot asks to steer at `angle`. Returns lat_active_out per step."""
     wheel_speeds = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
@@ -445,7 +484,8 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertEqual([c for _, c in cfg[:4]], [0x81, 0x85, 0x89, 0x8D])
     self.assertEqual(cfg[25], (0x3F, 0xE5))
     self.assertTrue(all(c == (0x3F, 0xE5) for c in cfg[25:]))
-    idle = [dat for addr, dat, bus in self._apply(lat_active=False) + self._apply(lat_active=False) if addr == 0x12B and bus == 0]
+    self._update(("STEER_CMD", 2, {}))
+    idle = [dat for addr, dat, bus in self._apply(lat_active=False) if addr == 0x12B and bus == 0]
     self.assertEqual((idle[0][21], idle[0][22]), (0x1F, 0x81))
 
   SCROLL = {BT.accelCruise: "AP_INCREASE_SPEED_COMMAND", BT.decelCruise: "AP_DECREASE_SPEED_COMMAND"}

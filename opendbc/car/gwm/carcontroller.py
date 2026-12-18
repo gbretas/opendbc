@@ -231,6 +231,16 @@ class CarController(CarControllerBase):
       self.angle_lpf = apply_angle
     return apply_angle
 
+  def update_steer_cfg(self, lat_active: bool, eps_obeying: bool) -> None:
+    """OEM entry ramp of the authority byte: request at 0x81 until the EPS reports it obeys (A_RX = 1), then +4 per
+    frame up to 0xE5 (gwmcan). The camera held 3F/81 for 4 frames waiting for A_RX (route 1d4--12). Once started the
+    ramp never stalls: an A_RX dip mid-ramp must not park the byte at a value the EPS was never seen to hold."""
+    if not lat_active or not self.steer_cmd_active_last:
+      self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO
+    elif eps_obeying or self.steer_cfg > gwmcan.MK4_STEER_CFG_ZERO:
+      self.steer_cfg = min(gwmcan.MK4_STEER_CFG_FULL, self.steer_cfg + gwmcan.MK4_STEER_CFG_RAMP_STEP)
+    self.steer_cmd_active_last = lat_active
+
   def speed_sync_click(self, CC, acc_stock_raw: bytes, gas_pressed: bool) -> bool:
     """True when an UP click should be sent to the camera this frame, so its set speed (the one the cluster shows)
     catches up with openpilot's after a gas-pedal raise. Armed only when openpilot's own set speed rises: a driver
@@ -315,91 +325,82 @@ class CarController(CarControllerBase):
         cancel_command=True,
       ))
 
-    if self.frame % 2 == 0: # 50 Hz
-      if self.CP.steerControlType == SteerControlType.angle:
-        # MK4: 14-bit angle command (STEER_REQUEST) in STEER_CMD. Command the controller's wheel angle straight
-        # through, then limit lateral jerk + accel via the vehicle model (Tesla-style). The helper holds the
-        # current wheel angle when not lat_active, giving a bumpless hand-back on driver override.
+    if self.CP.steerControlType == SteerControlType.angle:
+      # MK4: one STEER_CMD out per camera STEER_CMD in. The frame carries the camera's freshness value and MAC, and the EPS
+      # drops the request when a value repeats or goes missing; the camera's 50 Hz drifts against this 100 Hz loop, so a
+      # send on every second loop did both in bursts.
+      if CS.steer_cmd_stock_raws:
+        # the controller's wheel angle straight through, then lateral jerk + accel limits via the vehicle model. The helper
+        # holds the current wheel angle when not lat_active, giving a bumpless hand-back on driver override.
         apply_angle = self.angle_command(actuators.steeringAngleDeg, CS, lat_active)
-        # OEM entry ramp of the authority byte: request at 0x81 until the EPS reports it obeys (A_RX = 1), then +4 per
-        # frame up to 0xE5 (gwmcan). The camera held 3F/81 for 4 frames waiting for A_RX (route 1d4--12). Once started
-        # the ramp never stalls: an A_RX dip mid-ramp must not park the byte at a value the EPS was never seen to hold.
-        if lat_active:
-          eps_obeying = int(CS.eps_stock_values.get("A_RX_STEER_REQUESTED", 1)) == 1
-          if not self.steer_cmd_active_last:
-            self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO
-          elif eps_obeying or self.steer_cfg > gwmcan.MK4_STEER_CFG_ZERO:
-            self.steer_cfg = min(gwmcan.MK4_STEER_CFG_FULL, self.steer_cfg + gwmcan.MK4_STEER_CFG_RAMP_STEP)
-        else:
-          self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO
-        self.steer_cmd_active_last = lat_active
-        if CS.steer_cmd_stock_raw is not None:
-          can_sends.append(gwmcan.create_steer_command_angle(self.CAN, CS.steer_cmd_stock_raw, apply_angle, lat_active, self.steer_cfg))
+        for stock_raw in CS.steer_cmd_stock_raws:
+          self.update_steer_cfg(lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1)
+          can_sends.append(gwmcan.create_steer_command_angle(self.CAN, stock_raw, apply_angle, lat_active, self.steer_cfg))
         self.apply_angle_last = apply_angle
 
-        # MK4 hands-on keepalive: re-transmit the EPS 0x147 frame to the camera. The panda never forwards the
-        # stock 0x147 main->camera while this safety mode is active (TX config has .check_relay=true), so we are
-        # the camera's ONLY source of EPS feedback whenever onroad -- engaged OR not. Send every frame like the
-        # MK3 create_wheel_touch does; while engaged patch in a dynamic hands-on torque (floor/cap/angle-gain
-        # from highway limp analysis) so the ADAS never runs its hands-off warning/safe-stop escalation, and
-        # let a real driver grab pass through. Disengaged, the real torque is re-encoded unchanged.
-        if CS.eps_stock_raw is not None:
-          spoof_torque = int(CS.out.steeringTorque)
-          if CC.enabled:
-            mag = min(MK4_HANDS_ON_TORQUE_MAX, MK4_HANDS_ON_TORQUE + MK4_HANDS_ON_ANGLE_GAIN * abs(apply_angle))
-            if abs(spoof_torque) <= mag:
-              spoof_torque = int(mag if apply_angle >= 0 else -mag)
-          can_sends.append(gwmcan.create_wheel_touch_mk4(self.CAN, CS.eps_stock_raw, spoof_torque))
+      # MK4 hands-on keepalive: re-transmit the EPS 0x147 frame to the camera. The panda never forwards the
+      # stock 0x147 main->camera while this safety mode is active (TX config has .check_relay=true), so we are
+      # the camera's ONLY source of EPS feedback whenever onroad -- engaged OR not. Send every frame like the
+      # MK3 create_wheel_touch does; while engaged patch in a dynamic hands-on torque (floor/cap/angle-gain
+      # from highway limp analysis) so the ADAS never runs its hands-off warning/safe-stop escalation, and
+      # let a real driver grab pass through. Disengaged, the real torque is re-encoded unchanged.
+      if self.frame % 2 == 0 and CS.eps_stock_raw is not None:
+        spoof_torque = int(CS.out.steeringTorque)
+        if CC.enabled:
+          mag = min(MK4_HANDS_ON_TORQUE_MAX, MK4_HANDS_ON_TORQUE + MK4_HANDS_ON_ANGLE_GAIN * abs(self.apply_angle_last))
+          if abs(spoof_torque) <= mag:
+            spoof_torque = int(mag if self.apply_angle_last >= 0 else -mag)
+        can_sends.append(gwmcan.create_wheel_touch_mk4(self.CAN, CS.eps_stock_raw, spoof_torque))
+    elif self.frame % 2 == 0:  # 50 Hz
+      new_torque = int(round(actuators.torque * self.params.STEER_MAX))
+      apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
+      # Prevent sending the same 'apply_torque = 1' torque repeatedly, as it can cause EPS faults.
+      if abs(apply_torque) == 1:
+        apply_torque = apply_torque * 2
+      if not lat_active:
+        apply_torque = 0
+      can_sends.append(gwmcan.create_steer_command(
+        self.packer,
+        self.CAN,
+        camera_stock_values=CS.camera_stock_values,
+        steer=apply_torque,
+        steer_req=lat_active,
+      ))
+      self.apply_torque_last = apply_torque
+
+      ea_simulated_torque = float(np.clip(apply_torque * 2, -self.params.STEER_MAX, self.params.STEER_MAX))
+      if abs(CS.out.steeringTorque) > abs(ea_simulated_torque):
+        ea_simulated_torque = CS.out.steeringTorque
+      can_sends.append(gwmcan.create_wheel_touch(
+        self.packer,
+        self.CAN,
+        eps_stock_values=CS.eps_stock_values,
+        ea_simulated_torque=ea_simulated_torque,
+      ))
+
+    # Longitudinal control: 50 Hz, on the MK4 one ACC_CMD out per camera ACC_CMD in (freshness value and MAC, as STEER_CMD)
+    if self.CP.openpilotLongitudinalControl and (CS.acc_cmd_stock_raws if self.is_mk4 else self.frame % 2 == 0):
+      standstill = actuators.longControlState == LongCtrlState.stopping
+      self.accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+      if self.accel < 0:
+        accel = - abs(self.accel / CarControllerParams.ACCEL_MIN)
       else:
-        new_torque = int(round(actuators.torque * self.params.STEER_MAX))
-        apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
-        # Prevent sending the same 'apply_torque = 1' torque repeatedly, as it can cause EPS faults.
-        if abs(apply_torque) == 1:
-          apply_torque = apply_torque * 2
-        if not lat_active:
-          apply_torque = 0
-        can_sends.append(gwmcan.create_steer_command(
-          self.packer,
-          self.CAN,
-          camera_stock_values=CS.camera_stock_values,
-          steer=apply_torque,
-          steer_req=lat_active,
-        ))
-        self.apply_torque_last = apply_torque
-
-        ea_simulated_torque = float(np.clip(apply_torque * 2, -self.params.STEER_MAX, self.params.STEER_MAX))
-        if abs(CS.out.steeringTorque) > abs(ea_simulated_torque):
-          ea_simulated_torque = CS.out.steeringTorque
-        can_sends.append(gwmcan.create_wheel_touch(
-          self.packer,
-          self.CAN,
-          eps_stock_values=CS.eps_stock_values,
-          ea_simulated_torque=ea_simulated_torque,
-        ))
-
-      # Longitudinal control
-      if self.CP.openpilotLongitudinalControl:
-        standstill = actuators.longControlState == LongCtrlState.stopping
-        self.accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
-        if self.accel < 0:
-          accel = - abs(self.accel / CarControllerParams.ACCEL_MIN)
-        else:
-          accel = self.accel / CarControllerParams.ACCEL_MAX
-        # braking (BRAKE_OR_GAS_REQ / cmds): sign of accel; MK4 adds the anti-dither entry threshold.
+        accel = self.accel / CarControllerParams.ACCEL_MAX
+      if self.is_mk4:
+        # braking (BRAKE_OR_GAS_REQ / cmds): sign of accel with the anti-dither entry threshold.
         # regen_brake (BRAKE_GAS_STATE only): light hysteresis — see MK4_REGEN_* above.
-        if self.is_mk4:
-          braking = self.long_braking(self.accel, CC.longActive, standstill, CS.out.vEgo)
-          if not CC.longActive:
-            self.regen_brake = False
-          elif self.accel <= MK4_REGEN_ON_MS2:
-            self.regen_brake = True
-          elif self.accel >= MK4_REGEN_OFF_MS2:
-            self.regen_brake = False
-          if CS.acc_cmd_stock_raw is not None:
-            can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, CS.acc_cmd_stock_raw, accel, CC.longActive, standstill,
-                                                                    self.regen_brake, braking))
-        else:
-          can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
+        braking = self.long_braking(self.accel, CC.longActive, standstill, CS.out.vEgo)
+        if not CC.longActive:
+          self.regen_brake = False
+        elif self.accel <= MK4_REGEN_ON_MS2:
+          self.regen_brake = True
+        elif self.accel >= MK4_REGEN_OFF_MS2:
+          self.regen_brake = False
+        for stock_raw in CS.acc_cmd_stock_raws:
+          can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, stock_raw, accel, CC.longActive, standstill,
+                                                                  self.regen_brake, braking))
+      else:
+        can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
 
     if self.frame % 5 == 0:  # 20 Hz
       # HUD updates

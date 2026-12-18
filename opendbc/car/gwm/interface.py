@@ -91,6 +91,8 @@ class CarInterface(CarInterfaceBase):
       sizes = {(cp.bus, addr): cp.dbc.addr_to_msg[addr].size for cp in self.can_parsers.values() for addr in cp.addresses}
       can_packets = [(t, [m for m in msgs if sizes.get((m[2], m[0]), len(m[1])) == len(m[1])]) for t, msgs in can_packets]
       CS = cast(CarState, self.CS)
+      CS.steer_cmd_stock_raws = []
+      CS.acc_cmd_stock_raws = []
       for _, msgs in can_packets:
         for address, dat, src in msgs:
           if address == 0x147 and src == 0:
@@ -100,9 +102,9 @@ class CarInterface(CarInterfaceBase):
             CS.acc_stock_raw = bytes(dat)
           # STEER_CMD / ACC_CMD / LATERAL_STATE: raw camera frames, the packer would zero the bytes the DBC does not model
           if address == 0x12B and src == 2:
-            CS.steer_cmd_stock_raw = bytes(dat)
+            CS.steer_cmd_stock_raws.append(bytes(dat))
           if address == 0x143 and src == 2:
-            CS.acc_cmd_stock_raw = bytes(dat)
+            CS.acc_cmd_stock_raws.append(bytes(dat))
           if address == 0x23D and src == 2:
             CS.hud_stock_raw = bytes(dat)
 
