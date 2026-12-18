@@ -88,6 +88,7 @@ class CarController(CarControllerBase):
     self.steer_cmd_active_last = False
     self.regen_brake = False       # MK4: hysteretic REGEN state latch (BRAKE_GAS_STATE only; see MK4_REGEN_*)
     self.brake_mode = False        # MK4: last BRAKE_OR_GAS_REQ was brake (anti-dither; see MK4_BRAKE_*)
+    self.speed_real = 0            # MK4: the camera's last nonzero SPEED_REAL
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
@@ -406,8 +407,9 @@ class CarController(CarControllerBase):
         elif self.accel >= MK4_REGEN_OFF_MS2:
           self.regen_brake = False
         for stock_raw in CS.acc_cmd_stock_raws:
+          self.speed_real = stock_raw[14] or self.speed_real
           can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, stock_raw, accel, long_active, standstill,
-                                                                  self.regen_brake, braking))
+                                                                  self.regen_brake, braking, speed_real=self.speed_real))
       else:
         can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
 

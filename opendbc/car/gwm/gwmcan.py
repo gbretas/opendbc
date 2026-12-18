@@ -120,7 +120,7 @@ def create_longitudinal_command(packer, CAN, longitudinal_stock_values, accel, a
 
 
 def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel: float, active: bool, standstill: bool,
-                                    regen: bool, braking: bool):
+                                    regen: bool, braking: bool, speed_real: int = 0):
   """MK4: the camera's ACC_CMD (0x143) with our gas or brake. Everything else stays the camera's, its counters and MAC
   (bytes 56-63) included.
 
@@ -128,12 +128,15 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     bytes 10-12 (18 bits)       BRAKE_GAS_STATE_2
     byte 12 bit 5               STANDSTILL
     byte 13                     BRAKE_CMD, offset -181
+    byte 14                     SPEED_REAL, `speed_real` where the camera sends 0
     bytes 27-28 low 13 bits     GAS_CMD, offset -192
     bytes 29-31 (20 bits)       BRAKE_GAS_STATE
     bytes 8, 24                 CRC of the 7 bytes that follow
 
   The powertrain takes brake or gas from the two STATE fields, not from the request: with a brake request over a copied
-  gas state the e-motor stays in drive and never regenerates. `regen` is that state (carcontroller's MK4_REGEN_*)."""
+  gas state the e-motor stays in drive and never regenerates. `regen` is that state (carcontroller's MK4_REGEN_*).
+
+  When its own ACC gives up during a stop the camera zeroes SPEED_REAL, and on that the car sets the parking brake."""
   b = bytearray(acc_cmd_stock_raw)
   brake_cmd, gas_cmd = -BRAKE_RELEASED, 0  # released, in gas mode and inactive too, as the camera: 0 braked under the gas
   if active:
@@ -144,6 +147,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     b[9] = (b[9] & 0xE0) | (REQ_BRAKE if braking else REQ_GAS)
     b[10:12] = b"\x7F\xFF"
     b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)
+    b[14] = b[14] or speed_real
     b[29:31] = b"\x00\x00" if regen else b"\x80\x00"
     b[31] &= 0x0F
   b[13] = brake_cmd + 181
