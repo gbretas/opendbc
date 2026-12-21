@@ -37,6 +37,12 @@ class CarControllerParams:
   MK4_ANGLE_ERROR_MAX = 4.0  # deg
   MK4_ANGLE_ERROR_MAX_NOT_OBEYING = 1.0  # deg, while A_RX_STEER_REQUESTED is not 1
 
+  # MK4 standstill hold, as the stock ACC (2726 standstill frames of nGoline's drive 000000c8). Counts below the released
+  # brake, 66 at ACCEL_MIN.
+  MK4_HOLD_SPEED = 0.3        # m/s, below it a stopping openpilot holds
+  MK4_HOLD_BRAKE = 40.        # counts
+  MK4_HOLD_BRAKE_RATE = 10.   # counts/s
+
   def __init__(self, CP: CarParams):
     self.STEER_DELTA_UP = 4
     self.STEER_DELTA_DOWN = 6

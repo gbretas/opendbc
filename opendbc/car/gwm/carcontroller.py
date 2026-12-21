@@ -1,6 +1,6 @@
 import numpy as np
 from opendbc.can.packer import CANPacker
-from opendbc.car import Bus, structs
+from opendbc.car import Bus, DT_CTRL, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.lateral import apply_meas_steer_torque_limits, apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
@@ -89,6 +89,7 @@ class CarController(CarControllerBase):
     self.regen_brake = False       # MK4: hysteretic REGEN state latch (BRAKE_GAS_STATE only; see MK4_REGEN_*)
     self.brake_mode = False        # MK4: last BRAKE_OR_GAS_REQ was brake (anti-dither; see MK4_BRAKE_*)
     self.speed_real = 0            # MK4: the camera's last nonzero SPEED_REAL
+    self.hold_brake = 0.           # MK4: standstill hold, brake counts (0 while not holding)
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
@@ -297,6 +298,16 @@ class CarController(CarControllerBase):
     self.brake_mode = braking and long_active
     return braking
 
+  def update_hold(self, actuators, long_active: bool, v_ego: float) -> None:
+    """MK4 standstill hold (CarControllerParams.MK4_HOLD_*), every control step: from the brake already asked for up to the
+    stock hold, never below 1 count (a brake request with the brake released faults the stock ACC)."""
+    P = CarControllerParams
+    if long_active and actuators.longControlState == LongCtrlState.stopping and v_ego < P.MK4_HOLD_SPEED:
+      requested = actuators.accel / P.ACCEL_MIN * (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
+      self.hold_brake = min(P.MK4_HOLD_BRAKE, max(1., requested, self.hold_brake + P.MK4_HOLD_BRAKE_RATE * DT_CTRL))
+    else:
+      self.hold_brake = 0.
+
   def hud_steer_required(self, CC, CS) -> bool:
     # MK4: latActive drops at standstill (steerAtStandstill=False) while lateral stays engaged, which
     # stepped LKAS 5->0->5 on the cluster at every stop (routes 107/109). Keep LKAS shown through a
@@ -387,11 +398,15 @@ class CarController(CarControllerBase):
     if self.is_mk4:
       # The panda blocks gas and brake from the step the driver brakes, presses the gas or taps UP; longActive drops later
       long_active = bool(long_active and not (CS.out.brakePressed or CS.out.gasPressed or CS.prev_cancel))
+      self.update_hold(actuators, long_active, CS.out.vEgo)
 
     # Longitudinal control: 50 Hz, on the MK4 one ACC_CMD out per camera ACC_CMD in (freshness value and MAC, as STEER_CMD)
     if self.CP.openpilotLongitudinalControl and (CS.acc_cmd_stock_raws if self.is_mk4 else self.frame % 2 == 0):
       standstill = actuators.longControlState == LongCtrlState.stopping
       self.accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+      hold = self.hold_brake > 0
+      if hold:
+        self.accel = CarControllerParams.ACCEL_MIN * self.hold_brake / (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
       if self.accel < 0:
         accel = - abs(self.accel / CarControllerParams.ACCEL_MIN)
       else:
@@ -402,14 +417,14 @@ class CarController(CarControllerBase):
         braking = self.long_braking(self.accel, long_active, standstill, CS.out.vEgo)
         if not long_active:
           self.regen_brake = False
-        elif self.accel <= MK4_REGEN_ON_MS2:
+        elif hold or self.accel <= MK4_REGEN_ON_MS2:
           self.regen_brake = True
         elif self.accel >= MK4_REGEN_OFF_MS2:
           self.regen_brake = False
         for stock_raw in CS.acc_cmd_stock_raws:
           self.speed_real = stock_raw[14] or self.speed_real
           can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, stock_raw, accel, long_active, standstill,
-                                                                  self.regen_brake, braking, speed_real=self.speed_real))
+                                                                  self.regen_brake, braking, speed_real=self.speed_real, hold=hold))
       else:
         can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
 

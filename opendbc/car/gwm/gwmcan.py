@@ -18,6 +18,7 @@ class CanBus(CanBusBase):
 # ACC_CMD (0x143), as in gwm.h
 REQ_GAS = 12
 REQ_BRAKE = 13
+REQ_HOLD = 25  # MK4: the brake at a standstill
 GAS_MAX = 4577
 BRAKE_MAX = 107
 BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) where braking starts; the MK4 camera sends -41 whenever it does not brake
@@ -120,7 +121,7 @@ def create_longitudinal_command(packer, CAN, longitudinal_stock_values, accel, a
 
 
 def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel: float, active: bool, standstill: bool,
-                                    regen: bool, braking: bool, speed_real: int = 0):
+                                    regen: bool, braking: bool, speed_real: int = 0, hold: bool = False):
   """MK4: the camera's ACC_CMD (0x143) with our gas or brake. Everything else stays the camera's, its counters and MAC
   (bytes 56-63) included.
 
@@ -144,7 +145,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
       brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
     else:
       gas_cmd = round(np.interp(accel, [0., 1.], [0, GAS_MAX]))
-    b[9] = (b[9] & 0xE0) | (REQ_BRAKE if braking else REQ_GAS)
+    b[9] = (b[9] & 0xE0) | (REQ_GAS if not braking else REQ_HOLD if hold else REQ_BRAKE)
     b[10:12] = b"\x7F\xFF"
     b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)
     b[14] = b[14] or speed_real

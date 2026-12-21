@@ -19,7 +19,7 @@ from opendbc.safety.tests.common import away_round
 # GEAR_STALK_POSITION (0xC7 byte 1) as the lever sends it: each bit comes with its complement
 STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
 # BRAKE_OR_GAS_REQ (0x143 byte 9)
-REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
+REQ_IDLE, REQ_GAS, REQ_BRAKE, REQ_HOLD = 8, 12, 13, 25
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -396,8 +396,10 @@ class TestGwmEngageModes(common.SafetyTestBase):
     return self._tx(self.packer.make_can_msg_safety("STEER_CMD", 0, values))
 
   def _acc_ok(self):
-    gas, brake = (self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v))) for v in ({"gas": 100}, {"brake": 10}))
+    gas, brake, hold = (self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v)))
+                        for v in ({"gas": 100}, {"brake": 10}, {"brake": 40, "request": REQ_HOLD}))
     self.assertEqual(gas, brake)
+    self.assertEqual(gas, hold)
     return gas
 
   def _gentle_pull(self):
@@ -670,8 +672,8 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self.assertEqual(allowed and 0x81 <= value <= 0xE5, self._tx(self._angle_cmd_msg(0, True, cfg=value)), f"{allowed=} cfg={value:#x}")
         self.assertEqual(value == 0x81, self._tx(self._angle_cmd_msg(0, False, cfg=value)), f"{allowed=} idle cfg={value:#x}")
 
-  def _acc_cmd_msg(self, gas=0, brake=0):
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake))
+  def _acc_cmd_msg(self, gas=0, brake=0, request=None):
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))
 
   def _brake(self, pressed):
     self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
@@ -694,9 +696,32 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         for gas in (-11, 0, 1, 4577, 4578):
           for brake in (-41, -1, 0, 1, 66, 67):
             ok = (gas == 0 or (allowed and request == REQ_GAS and gas in (1, 4577))) and \
-                 (brake == 0 or (allowed and request == REQ_BRAKE and brake in (1, 66)))
+                 (brake == 0 or (allowed and request in (REQ_BRAKE, REQ_HOLD) and brake in (1, 66)))
             self.assertEqual(ok, self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))),
                              f"{allowed=} {request=} {gas=} {brake=}")
+
+  def test_standstill_hold_ends_with_the_driver(self):
+    hold = self._acc_cmd_msg(brake=40, request=REQ_HOLD)
+    released = self._acc_cmd_msg(request=REQ_HOLD)
+
+    def gas(pressed):
+      for _ in range(2):
+        self._rx(self.packer.make_can_msg_safety("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 10 * pressed}))
+    self._detent()
+    self._rx(self._speed_msg(0.))
+    self.assertTrue(self._tx(hold))
+    gas(True)
+    self.assertFalse(self._tx(hold))
+    self.assertTrue(self._tx(released))
+    gas(False)
+    self.assertTrue(self._tx(hold))
+    for end in (lambda: self._brake(True), lambda: self._stalk(STALK_UP_GENTLE)):
+      self._brake(False)
+      self._detent()
+      self.assertTrue(self._tx(hold))
+      end()
+      self.assertFalse(self._tx(hold))
+      self.assertTrue(self._tx(released))
 
   def test_a_byte_the_lever_never_sends_is_no_release(self):
     # a detent with the brake down, held past its release, then a corrupt byte: the next detent frame is no fresh edge.

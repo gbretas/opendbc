@@ -275,7 +275,9 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     if ((request != 12U) || safety.gwm_flex_lat_only) {
       violation |= gas != limits.inactive_gas;
     }
-    if ((request != 13U) || safety.gwm_flex_lat_only) {
+    // the MK4 holds a stop with 25, a brake request too
+    bool brake_request = (request == 13U) || (safety_setup.gwm_op_cruise && (request == 25U));
+    if (!brake_request || safety.gwm_flex_lat_only) {
       violation |= brake != 0;
     }
   }
