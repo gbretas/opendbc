@@ -408,8 +408,9 @@ class CarController(CarControllerBase):
 
     # HUD updates, 20 Hz
     if self.is_mk4:
-      can_sends += [gwmcan.create_hud_command_mk4(self.CAN, stock_raw, self.hud_steer_required(CC, CS), self.lkas_standby_frames > 0)
-                    for stock_raw in CS.hud_stock_raws]
+      # the camera's own hands-on monitor keeps running and warns while openpilot steers; driver monitoring replaces it
+      can_sends += [gwmcan.create_hud_command_mk4(self.CAN, stock_raw, self.hud_steer_required(CC, CS), self.lkas_standby_frames > 0,
+                                                  hide_hands_off=CC.enabled) for stock_raw in CS.hud_stock_raws]
     elif self.frame % 5 == 0:
       can_sends.append(gwmcan.create_hud_command(self.packer, self.CAN, CS.hud_stock_values, self.hud_steer_required(CC, CS)))
 

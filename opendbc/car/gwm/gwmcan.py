@@ -250,8 +250,13 @@ def create_hud_command(packer, CAN: CanBus, hud_stock_values, steer_required: bo
   return packer.make_can_msg("LATERAL_STATE", CAN.main, values)
 
 
-def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bool, lkas_standby: bool = False):
-  """MK4: the camera's LATERAL_STATE (0x23D) with our LKAS_STATE (byte 17 bits 3-5)."""
+def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bool, lkas_standby: bool = False,
+                           hide_hands_off: bool = False):
+  """MK4: the camera's LATERAL_STATE (0x23D) with our LKAS_STATE.
+
+    byte 17 bits 3-5  LKAS_STATE
+    byte 19 bits 4-5  HANDS_OFF_WARNING: 3 while the cluster shows "Perdendo o controle. Assuma a direção" and chimes
+    byte 16           CRC of bytes 17-23"""
   b = bytearray(hud_stock_raw)
   if steer_required:
     b[17] = (b[17] & ~0x38) | 0x28  # 5
@@ -259,6 +264,8 @@ def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bo
     # After a full disengage show LKAS_STATE 1 instead of the camera's idle 0: 5 -> 0 sets off the
     # cluster take-over alarm (route 1b5). Camera-owned states (drift-out warnings) still pass through.
     b[17] |= 0x08
+  if hide_hands_off:
+    b[19] &= ~0x30
   b[16] = checksum(b[17:24], 0x66)
   return 0x23D, bytes(b), CAN.main
 

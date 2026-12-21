@@ -137,6 +137,13 @@ class TestMk4EndToEnd(unittest.TestCase):
     ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
     self.assertTrue(ret.brakePressed)
 
+  def test_hands_off_warning_hidden_only_while_engaged(self):
+    warning = bytes(19) + b"\x30" + bytes(44)
+    for enabled in (True, False):
+      self._raw((0x23D, warning, 2))
+      out = [dat for addr, dat, _ in self._apply(enabled=enabled) if addr == 0x23D]
+      self.assertEqual([dat[19] for dat in out], [0x00 if enabled else 0x30])
+
   def test_standstill_is_the_wheels_alone(self):
     # the panda's vehicle_moving reads the wheels, not the camera's standstill request
     for kph, camera in ((0., 0), (0., 1), (5., 0), (5., 1)):

@@ -6,6 +6,15 @@ from opendbc.car.gwm.carcontroller import CarController, MK4_HUD_STANDSTILL_SPEE
 from opendbc.car.gwm.gwmcan import CanBus
 
 
+# real camera 0x23D frames (nGoline's drive 000000d0): one with the hands-off warning (byte 19 = 0x30), one without
+REAL_HUD_WARN = bytes.fromhex(
+  "00000000000000004011000000000009fd5a583000000009d57b62826879ea09" +
+  "99800d8700000009000000000000000000000000000000000324c62d1b3661f3")
+REAL_HUD = bytes.fromhex(
+  "0000000000000000b511000000000000275a5800000000000c8002826dca5600" +
+  "df800ddb00000000000000000000000000000000000000000957806012395b68")
+
+
 def _cc(enabled, long_active, lat_active=None):
   return SimpleNamespace(enabled=enabled, longActive=long_active, latActive=enabled if lat_active is None else lat_active)
 
@@ -158,6 +167,15 @@ class TestMk4ClusterFrames(unittest.TestCase):
     raw = _raw(b17=0x02 | (3 << 3))  # drift_out_left from the camera
     out = gwmcan.create_hud_command_mk4(self.CAN, raw, False, lkas_standby=True)[1]
     self.assertEqual(out[17] & 0x38, 3 << 3)
+
+  def test_hands_off_warning(self):
+    out = gwmcan.create_hud_command_mk4(self.CAN, REAL_HUD_WARN, False, hide_hands_off=True)[1]
+    self.assertEqual([i for i in range(64) if out[i] != REAL_HUD_WARN[i]], [16, 19])
+    self.assertEqual(out[19] & 0x30, 0)
+    self.assertEqual(out[16], gwmcan.checksum(out[17:24], 0x66))
+    # not engaged, or nothing to clear: the camera's own frame, CRC included
+    self.assertEqual(gwmcan.create_hud_command_mk4(self.CAN, REAL_HUD_WARN, False)[1], REAL_HUD_WARN)
+    self.assertEqual(gwmcan.create_hud_command_mk4(self.CAN, REAL_HUD, False, hide_hands_off=True)[1], REAL_HUD)
 
   def test_acc_mask_shows_available_not_deactivated(self):
     out = gwmcan.create_acc_cluster_mk4(self.CAN, _raw(b18=0x0a), cancel_demote=True)[1]
