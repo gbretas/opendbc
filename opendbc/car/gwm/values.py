@@ -43,6 +43,15 @@ class CarControllerParams:
   MK4_HOLD_BRAKE = 40.        # counts
   MK4_HOLD_BRAKE_RATE = 10.   # counts/s
 
+  # MK4 pull-away: the wheels turn ~1.1 s after the gas comes on, however much gas (nGoline's drive 000000ce), and by then
+  # openpilot's planner may be stopping again. Once a start is clear, keep some gas on until they turn.
+  MK4_START_MIN_ACCEL = 0.2         # m/s^2, asked for this long before it counts as a start
+  MK4_START_CONFIRM_FRAMES = 25     # 0.25 s
+  MK4_START_FRAMES = 150            # 1.5 s at most
+  MK4_START_ACCEL = 0.44            # m/s^2: nGoline's 1200 raw counts, GAS_CMD 1008 (offset -192) of the 4577 at ACCEL_MAX
+  MK4_START_CANCEL_ACCEL = -0.5     # m/s^2, a real brake request
+  MK4_START_MOVING_SPEED = 0.1      # m/s
+
   def __init__(self, CP: CarParams):
     self.STEER_DELTA_UP = 4
     self.STEER_DELTA_DOWN = 6

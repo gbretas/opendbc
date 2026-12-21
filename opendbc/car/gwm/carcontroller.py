@@ -90,6 +90,8 @@ class CarController(CarControllerBase):
     self.brake_mode = False        # MK4: last BRAKE_OR_GAS_REQ was brake (anti-dither; see MK4_BRAKE_*)
     self.speed_real = 0            # MK4: the camera's last nonzero SPEED_REAL
     self.hold_brake = 0.           # MK4: standstill hold, brake counts (0 while not holding)
+    self.start_request_frames = 0  # MK4: frames openpilot has asked to pull away
+    self.start_frames = 0          # MK4: frames left keeping the pull-away gas on
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
@@ -298,11 +300,27 @@ class CarController(CarControllerBase):
     self.brake_mode = braking and long_active
     return braking
 
+  def update_start(self, actuators, long_active: bool, v_ego_raw: float) -> None:
+    """MK4 pull-away (CarControllerParams.MK4_START_*), every control step. While stopping, accel is longcontrol's own ramp
+    down to stopAccel: only below that is it a brake request."""
+    P = CarControllerParams
+    pid = actuators.longControlState == LongCtrlState.pid
+    brake_request = actuators.accel < (P.MK4_START_CANCEL_ACCEL if pid else self.CP.stopAccel - 0.1)
+    if not long_active or brake_request or v_ego_raw >= P.MK4_START_MOVING_SPEED:
+      self.start_request_frames = self.start_frames = 0
+      return
+    self.start_request_frames = self.start_request_frames + 1 if pid and actuators.accel > P.MK4_START_MIN_ACCEL else 0
+    if self.start_request_frames == P.MK4_START_CONFIRM_FRAMES and self.start_frames == 0:
+      self.start_frames = P.MK4_START_FRAMES
+    else:
+      self.start_frames = max(0, self.start_frames - 1)
+
   def update_hold(self, actuators, long_active: bool, v_ego: float) -> None:
     """MK4 standstill hold (CarControllerParams.MK4_HOLD_*), every control step: from the brake already asked for up to the
     stock hold, never below 1 count (a brake request with the brake released faults the stock ACC)."""
     P = CarControllerParams
-    if long_active and actuators.longControlState == LongCtrlState.stopping and v_ego < P.MK4_HOLD_SPEED:
+    stopping = actuators.longControlState == LongCtrlState.stopping and self.start_frames == 0
+    if long_active and stopping and v_ego < P.MK4_HOLD_SPEED:
       requested = actuators.accel / P.ACCEL_MIN * (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
       self.hold_brake = min(P.MK4_HOLD_BRAKE, max(1., requested, self.hold_brake + P.MK4_HOLD_BRAKE_RATE * DT_CTRL))
     else:
@@ -398,6 +416,7 @@ class CarController(CarControllerBase):
     if self.is_mk4:
       # The panda blocks gas and brake from the step the driver brakes, presses the gas or taps UP; longActive drops later
       long_active = bool(long_active and not (CS.out.brakePressed or CS.out.gasPressed or CS.prev_cancel))
+      self.update_start(actuators, long_active, CS.out.vEgoRaw)
       self.update_hold(actuators, long_active, CS.out.vEgo)
 
     # Longitudinal control: 50 Hz, on the MK4 one ACC_CMD out per camera ACC_CMD in (freshness value and MAC, as STEER_CMD)
@@ -407,6 +426,8 @@ class CarController(CarControllerBase):
       hold = self.hold_brake > 0
       if hold:
         self.accel = CarControllerParams.ACCEL_MIN * self.hold_brake / (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
+      elif self.start_frames > 0:
+        self.accel = max(self.accel, CarControllerParams.MK4_START_ACCEL)
       if self.accel < 0:
         accel = - abs(self.accel / CarControllerParams.ACCEL_MIN)
       else:
