@@ -4,7 +4,7 @@
 #include "opendbc/safety/declarations.h"
 
 #define GWM_ADAS_ACTIVATION      0xA1U // RX from STEER_AND_AP_STALK
-#define GWM_GAS                  0x60U // RX from CAR_OVERALL_SIGNALS
+#define GWM_GAS                  0x60U // RX from CAR_OVERALL_SIGNALS2
 #define GWM_BRAKE               0x120U // RX from BRAKE2
 #define GWM_SPEED               0x13BU // RX from WHEEL_SPEEDS
 #define GWM_RX_STEER_RELATED    0x147U // RX from EPS to CAMERA
@@ -60,29 +60,9 @@ static uint32_t gwm_get_checksum(const CANPacket_t *msg) {
 
 // over the 7 bytes after the CRC
 static uint32_t gwm_block_crc(const CANPacket_t *msg, uint32_t block, uint8_t xor_out) {
-  // CRC-8 lookup table for poly 0x1D (MSB-first), same table as mg.h
-  // generated with: python3 -c 'f=lambda c:[c:=((c<<1)^0x1D)&0xFF if c&0x80 else (c<<1)&0xFF for _ in range(8)][-1];print(",\n".join("    "+", ".join(f"0x{f(i):02X}U" for i in range(r,r+16)) for r in range(0,256,16)))'
-  static const uint8_t gwm_crc_lut[256] = {
-    0x00U, 0x1DU, 0x3AU, 0x27U, 0x74U, 0x69U, 0x4EU, 0x53U, 0xE8U, 0xF5U, 0xD2U, 0xCFU, 0x9CU, 0x81U, 0xA6U, 0xBBU,
-    0xCDU, 0xD0U, 0xF7U, 0xEAU, 0xB9U, 0xA4U, 0x83U, 0x9EU, 0x25U, 0x38U, 0x1FU, 0x02U, 0x51U, 0x4CU, 0x6BU, 0x76U,
-    0x87U, 0x9AU, 0xBDU, 0xA0U, 0xF3U, 0xEEU, 0xC9U, 0xD4U, 0x6FU, 0x72U, 0x55U, 0x48U, 0x1BU, 0x06U, 0x21U, 0x3CU,
-    0x4AU, 0x57U, 0x70U, 0x6DU, 0x3EU, 0x23U, 0x04U, 0x19U, 0xA2U, 0xBFU, 0x98U, 0x85U, 0xD6U, 0xCBU, 0xECU, 0xF1U,
-    0x13U, 0x0EU, 0x29U, 0x34U, 0x67U, 0x7AU, 0x5DU, 0x40U, 0xFBU, 0xE6U, 0xC1U, 0xDCU, 0x8FU, 0x92U, 0xB5U, 0xA8U,
-    0xDEU, 0xC3U, 0xE4U, 0xF9U, 0xAAU, 0xB7U, 0x90U, 0x8DU, 0x36U, 0x2BU, 0x0CU, 0x11U, 0x42U, 0x5FU, 0x78U, 0x65U,
-    0x94U, 0x89U, 0xAEU, 0xB3U, 0xE0U, 0xFDU, 0xDAU, 0xC7U, 0x7CU, 0x61U, 0x46U, 0x5BU, 0x08U, 0x15U, 0x32U, 0x2FU,
-    0x59U, 0x44U, 0x63U, 0x7EU, 0x2DU, 0x30U, 0x17U, 0x0AU, 0xB1U, 0xACU, 0x8BU, 0x96U, 0xC5U, 0xD8U, 0xFFU, 0xE2U,
-    0x26U, 0x3BU, 0x1CU, 0x01U, 0x52U, 0x4FU, 0x68U, 0x75U, 0xCEU, 0xD3U, 0xF4U, 0xE9U, 0xBAU, 0xA7U, 0x80U, 0x9DU,
-    0xEBU, 0xF6U, 0xD1U, 0xCCU, 0x9FU, 0x82U, 0xA5U, 0xB8U, 0x03U, 0x1EU, 0x39U, 0x24U, 0x77U, 0x6AU, 0x4DU, 0x50U,
-    0xA1U, 0xBCU, 0x9BU, 0x86U, 0xD5U, 0xC8U, 0xEFU, 0xF2U, 0x49U, 0x54U, 0x73U, 0x6EU, 0x3DU, 0x20U, 0x07U, 0x1AU,
-    0x6CU, 0x71U, 0x56U, 0x4BU, 0x18U, 0x05U, 0x22U, 0x3FU, 0x84U, 0x99U, 0xBEU, 0xA3U, 0xF0U, 0xEDU, 0xCAU, 0xD7U,
-    0x35U, 0x28U, 0x0FU, 0x12U, 0x41U, 0x5CU, 0x7BU, 0x66U, 0xDDU, 0xC0U, 0xE7U, 0xFAU, 0xA9U, 0xB4U, 0x93U, 0x8EU,
-    0xF8U, 0xE5U, 0xC2U, 0xDFU, 0x8CU, 0x91U, 0xB6U, 0xABU, 0x10U, 0x0DU, 0x2AU, 0x37U, 0x64U, 0x79U, 0x5EU, 0x43U,
-    0xB2U, 0xAFU, 0x88U, 0x95U, 0xC6U, 0xDBU, 0xFCU, 0xE1U, 0x5AU, 0x47U, 0x60U, 0x7DU, 0x2EU, 0x33U, 0x14U, 0x09U,
-    0x7FU, 0x62U, 0x45U, 0x58U, 0x0BU, 0x16U, 0x31U, 0x2CU, 0x97U, 0x8AU, 0xADU, 0xB0U, 0xE3U, 0xFEU, 0xD9U, 0xC4U
-  };
-  uint8_t crc = 0x00U;
+  uint8_t crc = 0U;
   for (uint32_t i = 1U; i < 8U; i++) {
-    crc = gwm_crc_lut[crc ^ msg->data[block + i]];
+    crc = crc8_update(crc, msg->data[block + i], 0x1DU);
   }
   return (uint32_t)crc ^ (uint32_t)xor_out;
 }
@@ -131,10 +111,10 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   }
 
   if (msg_matches(msg, GWM_SPEED, GWM_MAIN_BUS)) {
-    uint32_t fl = (((uint32_t)msg->data[1] << 8) | msg->data[2]) & 0x1FFFU;
-    uint32_t fr = (((uint32_t)msg->data[3] << 8) | msg->data[4]) & 0x1FFFU;
-    uint32_t rl = (((uint32_t)msg->data[41] << 8) | msg->data[42]) & 0x1FFFU;
-    uint32_t rr = (((uint32_t)msg->data[43] << 8) | msg->data[44]) & 0x1FFFU;
+    uint32_t fl = GET_BYTES_BE(msg, 1, 2) & 0x1FFFU;
+    uint32_t fr = GET_BYTES_BE(msg, 3, 2) & 0x1FFFU;
+    uint32_t rl = GET_BYTES_BE(msg, 41, 2) & 0x1FFFU;
+    uint32_t rr = GET_BYTES_BE(msg, 43, 2) & 0x1FFFU;
     uint32_t wheel_sum = fr + rr + rl + fl;
     float speed = ((float)wheel_sum / 4.0f) * 0.05924739f * KPH_TO_MS;
     safety.vehicle_moving = speed > 0.0f;
@@ -148,7 +128,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
 
   // EPS torque, for the MK3's torque limits
   if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
-    int torque_meas_new = to_signed((((uint32_t)msg->data[13] & 0x7U) << 8) | msg->data[14], 11) + 548;
+    int torque_meas_new = to_signed(GET_BYTES_BE(msg, 13, 2) & 0x7FFU, 11) + 548;
     update_sample(&safety.torque_meas, torque_meas_new);
 
     // increase torque_meas by 1 to be conservative on rounding
@@ -161,11 +141,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     bool cancel_button = GET_BIT(msg, 46U);
     if (safety_setup.gwm_mk4) {
       // magnitude and direction, 0.1 deg
-      uint32_t angle_raw = (((uint32_t)msg->data[1] & 0x3FU) << 7) | ((uint32_t)msg->data[2] >> 1);
-      int angle_meas_new = (int)angle_raw;
-      if ((msg->data[2] & 0x01U) != 0U) {
-        angle_meas_new = -angle_meas_new;
-      }
+      int angle_meas_new = sign_magnitude((GET_BYTES_BE(msg, 1, 2) >> 1) & 0x1FFFU, GET_BIT(msg, 16U));
       update_sample(&safety.angle_meas, angle_meas_new);
 
       // engages on the gear stalk below; the UP detent's cancel ends everything
@@ -259,8 +235,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   if (msg_matches(msg, GWM_STEER_CMD, GWM_MAIN_BUS)) {
     if (safety_setup.gwm_mk4) {
       // 0.1 deg, 0 is straight ahead
-      uint32_t desired_angle_raw = (((uint32_t)msg->data[17] << 6) | ((uint32_t)msg->data[18] >> 2)) & 0x3FFFU;
-      int desired_angle = from_offset(desired_angle_raw, 7796);
+      int desired_angle = from_offset(GET_BYTES_BE(msg, 17, 2) >> 2, 7796);
       // EPS_LKAS_ANGLE_ENABLE (byte 21): 0x3F commands the EPS to execute the angle, 0x1F is idle
       // EPS_LKAS_ANGLE_CFG (byte 22): authority, 0x81 (0%) to 0xE5 (100%); 0x81 while idle
       uint8_t angle_enable = msg->data[21];
@@ -280,7 +255,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       }
       violation |= GET_BIT(msg, 125U);  // the MK3's torque request, never set on the MK4
     } else {
-      int desired_torque = to_signed((((uint32_t)msg->data[12] & 0x7FU) << 3) | (((uint32_t)msg->data[13] & 0xE0U) >> 5), 10) + 1;
+      int desired_torque = to_signed((GET_BYTES_BE(msg, 12, 2) >> 5) & 0x3FFU, 10) + 1;
       bool steer_req = GET_BIT(msg, 125U);
       violation = steer_torque_cmd_checks(desired_torque, steer_req, GWM_TORQUE_STEERING_LIMITS);
     }
@@ -291,7 +266,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     // both counted from what the camera sends whenever it does neither: brake byte 181 on the MK3 and 140 on the MK4, lower
     // brakes; gas 192 on the MK3 and 0 on the MK4
     int brake = (safety_setup.gwm_mk4 ? 140 : 181) - (int)msg->data[13];
-    int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], safety_setup.gwm_mk4 ? 0 : 192);
+    int gas = from_offset(GET_BYTES_BE(msg, 27, 2) & 0x1FFFU, safety_setup.gwm_mk4 ? 0 : 192);
     violation = longitudinal_brake_checks(brake, limits) || longitudinal_gas_checks(gas, limits) || (brake < 0);
 
     // gas and brake each only with its own BRAKE_OR_GAS_REQ, so never both
@@ -315,20 +290,13 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
 
   // set speed up: only that bit, only to the camera and only while the ACC is engaged
   if (msg_matches(msg, GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS)) {
-    bool up_click = msg->data[2] == 0x10U;
-    for (uint32_t i = 0U; i < 8U; i++) {
-      if (i != 2U) {
-        up_click = up_click && (msg->data[i] == 0U);
-      }
-    }
-    violation = !up_click || !safety.controls_allowed || safety.gwm_flex_lat_only;
+    violation = (GET_BYTES_64_LE(msg, 0, 8) != 0x100000U) || !safety.controls_allowed || safety.gwm_flex_lat_only;
   }
 
   return !violation;
 }
 
-// RX checks shared by the MK3 and the MK4 (macro so the two arrays can't diverge). The camera's are the frames openpilot patches
-// and sends on.
+// the camera's are the frames openpilot patches and sends on
 #define GWM_COMMON_RX_CHECKS                                                                                                                                                  \
   {.msg = {{GWM_ADAS_ACTIVATION, GWM_MAIN_BUS, 8, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state, angle */                          \
   {.msg = {{GWM_SPEED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                                  \
@@ -337,33 +305,29 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   {.msg = {{GWM_LONG_CONTROL, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* long control */     \
   {.msg = {{GWM_HUD, GWM_CAMERA_BUS, 64, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* HUD */
 
+#define GWM_COMMON_TX_MSGS                                                                                  \
+  {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},   /* Cancel command */                    \
+  {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  /* EPS steering feedback to camera */   \
+  {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},           /* Steering command */                  \
+  {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},                 /* HUD and dashboard */
+
 static safety_config gwm_init(uint16_t param) {
   static const CanMsg GWM_TX_MSGS[] = {
-    {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
-    {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera
-    {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},  // Steering command
-    {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
+    GWM_COMMON_TX_MSGS
   };
 
   static const CanMsg GWM_LONG_TX_MSGS[] = {
-    {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
-    {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera
-    {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},  // Steering command
+    GWM_COMMON_TX_MSGS
     {GWM_LONG_CONTROL, GWM_MAIN_BUS, 64, .check_relay = true},  // Longitudinal control message from camera
-    {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
   };
 
   static const CanMsg GWM_MK4_LONG_TX_MSGS[] = {
-    {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
-    {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera
-    {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},  // Steering command
+    GWM_COMMON_TX_MSGS
     {GWM_LONG_CONTROL, GWM_MAIN_BUS, 64, .check_relay = true},  // Longitudinal control message from camera
-    {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
     {GWM_CRUISE, GWM_MAIN_BUS, 64, .check_relay = true},  // ACC cluster set speed and follow dashes
     {GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS, 8, .check_relay = false},  // Set speed up click to camera
   };
 
-  // CRCs and counters verified on three MK3s
   static const RxCheck gwm_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
     {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
@@ -371,8 +335,7 @@ static safety_config gwm_init(uint16_t param) {
     {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // EPS torque
   };
 
-  // MK4: GWM_BRAKE has neither a CRC nor a counter; the others verified on 12.5 h of one car. An array of its own, as the MK3
-  // has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
+  // the MK4's GWM_BRAKE has neither a CRC nor a counter
   static const RxCheck gwm_mk4_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
     {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
