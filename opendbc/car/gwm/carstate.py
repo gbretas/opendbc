@@ -10,6 +10,8 @@ import copy
 GearShifter = structs.CarState.GearShifter
 ButtonType = structs.CarState.ButtonEvent.Type
 
+GEAR_MAP = {0: GearShifter.park, 1: GearShifter.drive, 2: GearShifter.neutral, 3: GearShifter.reverse}
+
 # MK4 wheel scroll is a momentary ~50 ms click (WHEEL_ACC_BUTTONS byte2, decoded from route 00000101), so the
 # shared VCruiseHelper only ever sees a short press = +/-1 km/h. To match the OEM's +/-5 step WITHOUT editing
 # shared code, we stretch each click into a synthetic long-press: VCruiseHelper applies +/-5 once its press
@@ -60,7 +62,7 @@ class CarState(CarStateBase):
     self.camera_stock_values = {}
     self.longitudinal_stock_values = {}
     self.hud_stock_values = {}
-    self.steer_fault_temporary_counter = 0
+    self.eps_fault_frames = 0
 
     self.is_activation_lever_pulled = False
     self.prev_activation_lever_pulled = False
@@ -134,11 +136,7 @@ class CarState(CarStateBase):
     else:
       drive_mode = int(cp.vl["CAR_OVERALL_SIGNALS"]["DRIVE_MODE"])
 
-    ret.parkingBrake = drive_mode == 0
-    ret.gearShifter = GearShifter.drive if drive_mode == 1 else \
-                      GearShifter.neutral if drive_mode == 2 else \
-                      GearShifter.reverse if drive_mode == 3 else \
-                      GearShifter.park
+    ret.gearShifter = GEAR_MAP.get(drive_mode, GearShifter.unknown)
 
     # STEERING_ANGLE is an unsigned magnitude; STEERING_DIRECTION / RATE_DIRECTION give the side.
     # openpilot convention: steeringAngleDeg POSITIVE = LEFT turn. Both platforms use the same encoding.
@@ -151,14 +149,9 @@ class CarState(CarStateBase):
     ret.steeringAngleDeg = stalk["STEERING_ANGLE"] * (-1 if stalk["STEERING_DIRECTION"] else 1)
     ret.steeringRateDeg = stalk["STEERING_RATE"] * (-1 if stalk["RATE_DIRECTION"] > 0 else 1)
 
-    if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # EPS_FAULT_PERMANENT (bit125) cycles 0/1 during normal MK4 operation → spurious
-      # steerTempUnavailable. Real safety is the panda driver; disable counter-based detection.
-      ret.steerFaultTemporary = False
-    else:
-      self.steer_fault_temporary_counter = (self.steer_fault_temporary_counter + 1) if (cp.vl["RX_STEER_RELATED"]["EPS_FAULT_PERMANENT"] == 1) else 0
-      ret.steerFaultTemporary = self.steer_fault_temporary_counter > 100
-    ret.steerFaultPermanent = False
+    # set for a frame or a few in normal driving on the MK4: a fault only once it holds for 1 s
+    self.eps_fault_frames = self.eps_fault_frames + 1 if cp.vl["RX_STEER_RELATED"]["EPS_FAULT_PERMANENT"] else 0
+    ret.steerFaultTemporary = self.eps_fault_frames > 100
 
     # before steeringPressed: the lane change nudge threshold depends on the blinker
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, cp.vl["LIGHTS"]["LEFT_TURN_SIGNAL"],

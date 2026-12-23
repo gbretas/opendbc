@@ -144,6 +144,26 @@ class TestMk4EndToEnd(unittest.TestCase):
       out = [dat for addr, dat, _ in self._apply(enabled=enabled) if addr == 0x23D]
       self.assertEqual([dat[19] for dat in out], [0x00 if enabled else 0x30])
 
+  def test_gears(self):
+    gear = structs.CarState.GearShifter
+    for value, expected in enumerate((gear.park, gear.drive, gear.neutral, gear.reverse)):
+      self.assertEqual(self._update(("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": value})).gearShifter, expected)
+
+  def test_doors_and_seatbelt(self):
+    self.assertFalse(self._update(("DOOR_DRIVER", 0, {}), ("SEATBELT", 0, {})).doorOpen)
+    for door in ("DOOR_DRIVER_OPEN", "DOOR_FRONT_RIGHT_OPEN", "DOOR_REAR_LEFT_OPEN", "DOOR_REAR_RIGHT_OPEN"):
+      self.assertTrue(self._update(("DOOR_DRIVER", 0, {door: 1})).doorOpen, door)
+    for state in (0, 1):
+      self.assertEqual(self._update(("SEATBELT", 0, {"SEAT_BELT_DRIVER_STATE": state})).seatbeltUnlatched, bool(state))
+
+  def test_eps_fault_bit_only_counts_after_1s(self):
+    # the bit comes and goes in normal driving
+    for held in (1, 100, 101):
+      self._update(("RX_STEER_RELATED", 0, {}))
+      ret = [self._update(("RX_STEER_RELATED", 0, {"EPS_FAULT_PERMANENT": 1})) for _ in range(held)][-1]
+      self.assertEqual(ret.steerFaultTemporary, held > 100)
+    self.assertFalse(self._update(("RX_STEER_RELATED", 0, {})).steerFaultTemporary)
+
   def test_standstill_is_the_wheels_alone(self):
     # the panda's vehicle_moving reads the wheels, not the camera's standstill request
     for kph, camera in ((0., 0), (0., 1), (5., 0), (5., 1)):
