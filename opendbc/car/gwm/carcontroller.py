@@ -344,13 +344,13 @@ class CarController(CarControllerBase):
       # MK3 create_wheel_touch does; while engaged patch in a dynamic hands-on torque (floor/cap/angle-gain
       # from highway limp analysis) so the ADAS never runs its hands-off warning/safe-stop escalation, and
       # let a real driver grab pass through. Disengaged, the real torque is re-encoded unchanged.
-      if self.frame % 2 == 0 and CS.eps_stock_raw is not None:
+      for stock_raw in CS.eps_stock_raws:
         spoof_torque = int(CS.out.steeringTorque)
         if CC.enabled:
           mag = min(MK4_HANDS_ON_TORQUE_MAX, MK4_HANDS_ON_TORQUE + MK4_HANDS_ON_ANGLE_GAIN * abs(self.apply_angle_last))
           if abs(spoof_torque) <= mag:
             spoof_torque = int(mag if self.apply_angle_last >= 0 else -mag)
-        can_sends.append(gwmcan.create_wheel_touch_mk4(self.CAN, CS.eps_stock_raw, spoof_torque))
+        can_sends.append(gwmcan.create_wheel_touch_mk4(self.CAN, stock_raw, spoof_torque))
     elif self.frame % 2 == 0:  # 50 Hz
       new_torque = int(round(actuators.torque * self.params.STEER_MAX))
       apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
@@ -402,26 +402,19 @@ class CarController(CarControllerBase):
       else:
         can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
 
-    if self.frame % 5 == 0:  # 20 Hz
-      # HUD updates
-      can_sends.append(gwmcan.create_hud_command(
-        self.packer,
-        self.CAN,
-        hud_stock_values=CS.hud_stock_values,
-        steer_required=self.hud_steer_required(CC, CS),
-        is_mk4=self.is_mk4,
-        hud_stock_raw=CS.hud_stock_raw if self.is_mk4 else None,
-        lkas_standby=self.is_mk4 and self.lkas_standby_frames > 0,
-      ))
+    # HUD updates, 20 Hz
+    if self.is_mk4:
+      can_sends += [gwmcan.create_hud_command_mk4(self.CAN, stock_raw, self.hud_steer_required(CC, CS), self.lkas_standby_frames > 0)
+                    for stock_raw in CS.hud_stock_raws]
+    elif self.frame % 5 == 0:
+      can_sends.append(gwmcan.create_hud_command(self.packer, self.CAN, CS.hud_stock_values, self.hud_steer_required(CC, CS)))
 
-    # MK4 OP_CRUISE: re-TX the camera's ACC (0x2AB) onto main, which the panda blocks (relay slot), at the camera's
-    # ~10 Hz (panda RX check 10U): as is while ACC is engaged, masked otherwise (create_acc_cluster_mk4). The cluster
-    # follows openpilot's set speed through the camera's own, clicked up to it (speed_sync_click).
-    if self.frame % 10 == 0:  # 10 Hz
-      if self.is_mk4 and self.CP.openpilotLongitudinalControl and CS.acc_stock_raw is not None:
-        can_sends.append(gwmcan.create_acc_cluster_mk4(self.CAN, CS.acc_stock_raw, **self.acc_cluster_args(CC)))
-    if self.is_mk4 and self.CP.openpilotLongitudinalControl and CS.acc_stock_raw is not None:
-      if self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):
+    # MK4 OP_CRUISE: re-TX the camera's ACC (0x2AB, 10 Hz) onto main, which the panda blocks (relay slot): as is while
+    # ACC is engaged, masked otherwise (create_acc_cluster_mk4). The cluster follows openpilot's set speed through the
+    # camera's own, clicked up to it (speed_sync_click).
+    if self.is_mk4 and self.CP.openpilotLongitudinalControl:
+      can_sends += [gwmcan.create_acc_cluster_mk4(self.CAN, stock_raw, **self.acc_cluster_args(CC)) for stock_raw in CS.acc_stock_raws]
+      if CS.acc_stock_raw is not None and self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):
         can_sends.append(gwmcan.create_speed_up_click_mk4(self.CAN))
 
     new_actuators = actuators.as_builder()

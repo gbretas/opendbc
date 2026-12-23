@@ -398,6 +398,15 @@ class TestMk4EndToEnd(unittest.TestCase):
       sent = [addr for addr, _, bus in self._apply(lat_active=True) if bus == 0 and addr in (0x12B, 0x143)]
       self.assertEqual([addr for addr, _, _ in frames], sent)
 
+  def test_every_blocked_frame_is_relayed_once(self):
+    self.camera = False
+    relayed = ((0x147, 0, 2), (0x23D, 2, 0), (0x2AB, 2, 0))
+    for n in (0, 1, 2, 0):
+      self._raw(*[(addr, bytes([0] * 63 + [k]), src) for addr, src, _ in relayed for k in range(n)])
+      sent = self._apply()
+      for addr, _, bus in relayed:
+        self.assertEqual(list(range(n)), [dat[63] for a, dat, b in sent if (a, b) == (addr, bus)], hex(addr))
+
   def _drive(self, kph, tq=0., angle=0., n=1):
     """n card steps at kph with driver torque tq; openpilot asks to steer at `angle`. Returns lat_active_out per step."""
     wheel_speeds = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}

@@ -81,32 +81,22 @@ class CarInterface(CarInterfaceBase):
     return ret
 
   def update(self, can_packets):
-    # MK4: stash the raw EPS RX_STEER_RELATED (0x147) frame off the main bus so the carcontroller can re-transmit
-    # it to the camera (hands-on keepalive). The DBC doesn't model the whole 64-byte frame, so we forward raw
-    # bytes and patch only the driver-torque field there (see gwmcan.create_wheel_touch_mk4). can_packets is a
-    # list of (nanos, [(address, dat, src), ...]) tuples (see can_capnp_to_list) -- index, don't attribute.
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # the CANParser reads a frame of any length: drop the ones whose length is not the DBC's (the panda accepts no other),
       # so that carstate and the panda judge the same frames (mk4_stalk)
       sizes = {(cp.bus, addr): cp.dbc.addr_to_msg[addr].size for cp in self.can_parsers.values() for addr in cp.addresses}
       can_packets = [(t, [m for m in msgs if sizes.get((m[2], m[0]), len(m[1])) == len(m[1])]) for t, msgs in can_packets]
       CS = cast(CarState, self.CS)
-      CS.steer_cmd_stock_raws = []
-      CS.acc_cmd_stock_raws = []
+      # The panda blocks these and the DBC does not model the whole of them, so the carcontroller patches and sends on the
+      # raw frames, each exactly once
+      raws: dict[tuple[int, int], list[bytes]] = {(0, 0x147): [], (2, 0x12B): [], (2, 0x143): [], (2, 0x2AB): [], (2, 0x23D): []}
       for _, msgs in can_packets:
         for address, dat, src in msgs:
-          if address == 0x147 and src == 0:
-            CS.eps_stock_raw = bytes(dat)
-          # Camera ACC (0x2AB) on cam bus, re-TXed to main for the cluster (create_acc_cluster_mk4)
-          if address == 0x2AB and src == 2:
-            CS.acc_stock_raw = bytes(dat)
-          # STEER_CMD / ACC_CMD / LATERAL_STATE: raw camera frames, the packer would zero the bytes the DBC does not model
-          if address == 0x12B and src == 2:
-            CS.steer_cmd_stock_raws.append(bytes(dat))
-          if address == 0x143 and src == 2:
-            CS.acc_cmd_stock_raws.append(bytes(dat))
-          if address == 0x23D and src == 2:
-            CS.hud_stock_raw = bytes(dat)
+          if (src, address) in raws:
+            raws[(src, address)].append(bytes(dat))
+      CS.eps_stock_raws, CS.steer_cmd_stock_raws, CS.acc_cmd_stock_raws, CS.acc_stock_raws, CS.hud_stock_raws = raws.values()
+      if CS.acc_stock_raws:
+        CS.acc_stock_raw = CS.acc_stock_raws[-1]
 
     ret = super().update(can_packets)
 

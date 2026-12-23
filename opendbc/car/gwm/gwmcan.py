@@ -227,22 +227,8 @@ def create_buttons_command(packer, CAN: CanBus, counter, stock_msg, cancel_comma
   return packer.make_can_msg('STEER_AND_AP_STALK', CAN.camera, values)
 
 
-def create_hud_command(packer, CAN: CanBus, hud_stock_values, steer_required, is_mk4: bool, hud_stock_raw: bytes | None = None,
-                       lkas_standby: bool = False):
-  # MK4: packer rebuild of LATERAL_STATE zeros most of the 64-byte camera frame (route 00000020:
-  # bytes 8/15/16/17/23/… always differ). Cluster chrome likely needs that shell. Patch LKAS only.
-  if is_mk4 and hud_stock_raw is not None and len(hud_stock_raw) >= 24:
-    b = bytearray(hud_stock_raw)
-    if steer_required:
-      # LKAS_STATE=5 packs as bits 3-5 of byte17 (0x28); keep other chrome bits from camera.
-      b[17] = (b[17] & ~0x38) | 0x28
-    elif lkas_standby and (b[17] & 0x38) == 0:
-      # After a full disengage show LKAS_STATE 1 instead of the camera's idle 0: 5 -> 0 sets off the
-      # cluster take-over alarm (route 1b5). Camera-owned states (drift-out warnings) still pass through.
-      b[17] = (b[17] & ~0x38) | 0x08
-    b[16] = checksum(bytes(b[17:24]), 0x66)
-    return 0x23D, bytes(b), CAN.main
-
+def create_hud_command(packer, CAN: CanBus, hud_stock_values, steer_required: bool):
+  """MK3"""
   values = {s: hud_stock_values[s] for s in [
     "BYPASSME_1",
     "BYPASSME_2",
@@ -252,23 +238,29 @@ def create_hud_command(packer, CAN: CanBus, hud_stock_values, steer_required, is
     "BYPASSME_4",
     "BYPASSME_5",
     "BYPASSME_6",
+    "CRUISE_STATE",
+    "LKAS_STATE",
   ]}
-  # CRUISE_STATE (MK3) / BYPASSME_CRUISE (MK4) is a camera-owned field we don't control;
-  # forward it untouched so the rebuilt frame matches the OEM idle frame byte-for-byte.
-  if is_mk4:
-    values["BYPASSME_CRUISE"] = hud_stock_values["BYPASSME_CRUISE"]
-  else:
-    values["CRUISE_STATE"] = hud_stock_values["CRUISE_STATE"]
-
-  values |= {
-    "LKAS_STATE": 5 if steer_required else (1 if lkas_standby and hud_stock_values["LKAS_STATE"] == 0
-                                            else hud_stock_values["LKAS_STATE"]),
-  }
+  if steer_required:
+    values["LKAS_STATE"] = 5
 
   data = packer.make_can_msg("LATERAL_STATE", 0, values)[1]
   values["CRC_X66"] = checksum(data[17:24], 0x66)
 
   return packer.make_can_msg("LATERAL_STATE", CAN.main, values)
+
+
+def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bool, lkas_standby: bool = False):
+  """MK4: the camera's LATERAL_STATE (0x23D) with our LKAS_STATE (byte 17 bits 3-5)."""
+  b = bytearray(hud_stock_raw)
+  if steer_required:
+    b[17] = (b[17] & ~0x38) | 0x28  # 5
+  elif lkas_standby and (b[17] & 0x38) == 0:
+    # After a full disengage show LKAS_STATE 1 instead of the camera's idle 0: 5 -> 0 sets off the
+    # cluster take-over alarm (route 1b5). Camera-owned states (drift-out warnings) still pass through.
+    b[17] |= 0x08
+  b[16] = checksum(b[17:24], 0x66)
+  return 0x23D, bytes(b), CAN.main
 
 
 def create_speed_up_click_mk4(CAN: CanBus):

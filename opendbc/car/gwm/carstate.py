@@ -50,12 +50,13 @@ class CarState(CarStateBase):
     super().__init__(CP)
     self.steer_and_ap_stalk_msg = {}
     self.eps_stock_values = {}
-    self.eps_stock_raw = None  # MK4: raw bytes of the last EPS RX_STEER_RELATED (0x147) frame, for the camera hands-on keepalive
-    self.acc_stock_raw = None  # MK4: raw bytes of camera ACC (0x2AB), for cluster set-speed re-TX
-    # MK4: every camera STEER_CMD (0x12B) and ACC_CMD (0x143) of this step, each patched and sent on once
-    self.steer_cmd_stock_raws: list[bytes] = []
-    self.acc_cmd_stock_raws: list[bytes] = []
-    self.hud_stock_raw = None  # MK4: raw LATERAL_STATE (0x23D) for cluster/HUD chrome
+    # MK4: every frame of this step that the panda blocks and openpilot patches and sends on, each once
+    self.eps_stock_raws: list[bytes] = []        # RX_STEER_RELATED (0x147), EPS to camera
+    self.steer_cmd_stock_raws: list[bytes] = []  # STEER_CMD (0x12B), camera to EPS
+    self.acc_cmd_stock_raws: list[bytes] = []    # ACC_CMD (0x143)
+    self.acc_stock_raws: list[bytes] = []        # ACC (0x2AB)
+    self.hud_stock_raws: list[bytes] = []        # LATERAL_STATE (0x23D)
+    self.acc_stock_raw: bytes | None = None      # the last ACC seen
     self.camera_stock_values = {}
     self.longitudinal_stock_values = {}
     self.hud_stock_values = {}

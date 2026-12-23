@@ -152,7 +152,7 @@ class TestMk4ClusterFrames(unittest.TestCase):
   CAN = CanBus(None, fingerprint={0: {}, 1: {}, 2: {}})
 
   def _hud(self, **kw):
-    return gwmcan.create_hud_command(None, self.CAN, None, is_mk4=True, hud_stock_raw=_raw(), **kw)[1]
+    return gwmcan.create_hud_command_mk4(self.CAN, _raw(), **kw)[1]
 
   def test_lkas_states(self):
     self.assertEqual(self._hud(steer_required=True)[17] & 0x38, 0x28)
@@ -161,7 +161,7 @@ class TestMk4ClusterFrames(unittest.TestCase):
 
   def test_lkas_standby_keeps_camera_warnings(self):
     raw = _raw(b17=0x02 | (3 << 3))  # drift_out_left from the camera
-    out = gwmcan.create_hud_command(None, self.CAN, None, False, is_mk4=True, hud_stock_raw=raw, lkas_standby=True)[1]
+    out = gwmcan.create_hud_command_mk4(self.CAN, raw, False, lkas_standby=True)[1]
     self.assertEqual(out[17] & 0x38, 3 << 3)
 
   def test_acc_mask_shows_available_not_deactivated(self):
