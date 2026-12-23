@@ -53,6 +53,19 @@ def mk4_acc_cmd_values(gas=0, brake=0, request=None):
   return acc_cmd_values(gas, brake, request, released=-41)
 
 
+def check_requests(test, gas_msg, values, standstill):
+  # with neither gas nor brake: the camera's own requests, and the standstill bit, are actuation too
+  for allowed, gas_pressed in ((True, False), (True, True), (False, False)):
+    test.safety.set_controls_allowed(allowed)
+    for _ in range(2):
+      test._rx(gas_msg(int(gas_pressed)))
+    for request in range(32):
+      for hold in (0, 1):
+        ok = (request not in (REQ_GAS, REQ_BRAKE, REQ_HOLD) or (allowed and not gas_pressed)) and (not hold or request in (REQ_BRAKE, REQ_HOLD))
+        msg = test.packer.make_can_msg_safety("ACC_CMD", 0, values(request=request) | {standstill: hold})
+        test.assertEqual(ok, test._tx(msg), f"{allowed=} {gas_pressed=} {request=} {hold=}")
+
+
 opendbc = "gwm_haval_h6_mk3_generated"
 dbc = DBC(opendbc)
 
@@ -185,9 +198,12 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     for request in range(32):
       for gas in (self.MIN_GAS, 0, 1, 100, self.MAX_GAS):
         for brake in (-1, 0, 1, self.MAX_BRAKE, self.MAX_BRAKE + 1):
-          allowed = 0 <= brake <= self.MAX_BRAKE and (gas == 0 or request == REQ_GAS) and (brake == 0 or request == REQ_BRAKE)
+          allowed = 0 <= brake <= self.MAX_BRAKE and (gas == 0 or request == REQ_GAS) and (brake == 0 or request in (REQ_BRAKE, REQ_HOLD))
           msg = self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas, brake, request))
           self.assertEqual(allowed, self._tx(msg), f"{request=} {gas=} {brake=}")
+
+  def test_no_request_while_longitudinal_is_not_allowed(self):
+    check_requests(self, self._user_gas_msg, acc_cmd_values, "STANDSTILL_1")
 
   def test_rx_hook(self):
     # speed
@@ -711,14 +727,17 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
       for request in range(32):
         for gas in (0, 1, 4769, 4770):
           for brake in (-41, -1, 0, 1, 66, 67):
-            ok = (gas == 0 or (allowed and request == REQ_GAS and gas in (1, 4769))) and \
-                 (brake == 0 or (allowed and request in (REQ_BRAKE, REQ_HOLD) and brake in (1, 66)))
+            ok = (allowed or request not in (REQ_GAS, REQ_BRAKE, REQ_HOLD)) and (gas == 0 or (request == REQ_GAS and gas in (1, 4769))) and \
+                 (brake == 0 or (request in (REQ_BRAKE, REQ_HOLD) and brake in (1, 66)))
             self.assertEqual(ok, self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))),
                              f"{allowed=} {request=} {gas=} {brake=}")
 
+  def test_no_request_while_longitudinal_is_not_allowed(self):
+    check_requests(self, lambda gas: self.packer.make_can_msg_safety("GAS_PEDAL", 0, {"GAS_PEDAL_USER": gas}), mk4_acc_cmd_values, "STANDSTILL")
+
   def test_standstill_hold_ends_with_the_driver(self):
     hold = self._acc_cmd_msg(brake=40, request=REQ_HOLD)
-    released = self._acc_cmd_msg(request=REQ_HOLD)
+    released = self._acc_cmd_msg()
 
     def gas(pressed):
       for _ in range(2):

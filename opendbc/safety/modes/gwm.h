@@ -294,16 +294,18 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], safety_setup.gwm_mk4 ? 0 : 192);
     violation = longitudinal_brake_checks(brake, limits) || longitudinal_gas_checks(gas, limits) || (brake < 0);
 
-    // gas and brake each only with its own BRAKE_OR_GAS_REQ, so never both, and neither while steering only
+    // gas and brake each only with its own BRAKE_OR_GAS_REQ, so never both
     uint8_t request = msg->data[9] & 0x1FU;
-    if ((request != 12U) || safety.gwm_flex_lat_only) {
-      violation |= gas != limits.inactive_gas;
-    }
+    bool gas_request = request == 12U;
     // the MK4 holds a stop with 25, a brake request too
-    bool brake_request = (request == 13U) || (safety_setup.gwm_mk4 && (request == 25U));
-    if (!brake_request || safety.gwm_flex_lat_only) {
-      violation |= brake != 0;
-    }
+    bool brake_request = (request == 13U) || (request == 25U);
+    violation |= !gas_request && (gas != limits.inactive_gas);
+    violation |= !brake_request && (brake != 0);
+
+    // no request at all while controls are off, the driver is on the gas or only steering is engaged. The standstill bit only
+    // brakes
+    violation |= (gas_request || brake_request) && (!get_longitudinal_allowed() || safety.gwm_flex_lat_only);
+    violation |= !brake_request && GET_BIT(msg, 101U);
   }
 
   // set speed up: only that bit, only to the camera and only while controls are allowed

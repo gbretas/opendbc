@@ -19,6 +19,8 @@ class CanBus(CanBusBase):
 REQ_GAS = 12
 REQ_BRAKE = 13
 REQ_HOLD = 25  # MK4: the brake at a standstill
+REQ_IDLE = 8
+REQ_ACTIVE = (REQ_GAS, REQ_BRAKE, REQ_HOLD)
 GAS_MAX = 4577
 MK4_GAS_COAST = 192  # GAS_CMD at 0 m/s^2, as on the MK3; without gas the MK4 camera sends 0
 BRAKE_MAX = 107
@@ -98,6 +100,9 @@ def create_longitudinal_command(packer, CAN, longitudinal_stock_values, accel, a
                                                       "BYPASS_ACC2", "COUNTER_ACC", "BRAKE_OR_GAS_REQ",
                                                       "STANDSTILL_1", "STANDSTILL_2", "STANDSTILL_3")}
   values |= {"BRAKE_CMD": 0, "GAS_CMD": 0}
+  if not active and values["BRAKE_OR_GAS_REQ"] in REQ_ACTIVE:
+    # the camera's own request goes no further: its idle frame
+    values |= {"BRAKE_OR_GAS_REQ": REQ_IDLE, "STANDSTILL_1": 0, "STANDSTILL_2": 4, "STANDSTILL_3": 0}
   if active and accel < 0:
     values |= {
       "BRAKE_OR_GAS_REQ": REQ_BRAKE,
@@ -151,6 +156,13 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)
     b[14] = b[14] or speed_real
     b[29:31] = b"\x00\x00" if regen else b"\x80\x00"
+    b[31] &= 0x0F
+  elif b[9] & 0x1F in REQ_ACTIVE:
+    # the camera's own request goes no further: its idle frame
+    b[9] = (b[9] & 0xE0) | REQ_IDLE
+    b[10:12] = b"\x7F\xFF"
+    b[12] &= 0x1F
+    b[29:31] = b"\x00\x00"
     b[31] &= 0x0F
   b[13] = brake_cmd + 181
   b[27] = (b[27] & 0xE0) | (gas_cmd >> 8)

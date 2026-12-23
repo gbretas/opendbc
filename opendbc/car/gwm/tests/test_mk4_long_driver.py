@@ -87,11 +87,12 @@ class TestMk4LongDriver(unittest.TestCase):
     # longActive still on, as controlsd leaves it for a step or two
     for name, driver in DRIVER.items():
       for accel, request in ((1., REQ_GAS), (-1., REQ_BRAKE)):
-        with self.subTest(driver=name, accel=accel):
-          sim = LongSim()
-          self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
-          for cmd in sim.run(2, LongCtrlState.pid, accel, kph=36., **driver):
-            self.assertEqual((REQ_IDLE, 0, 0), cmd[:3])
+        for camera_request in (REQ_IDLE, request):  # the camera's own ACC may be on
+          with self.subTest(driver=name, accel=accel, camera_request=camera_request):
+            sim = LongSim()
+            self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
+            for cmd in sim.run(2, LongCtrlState.pid, accel, kph=36., camera_request=camera_request, **driver):
+              self.assertEqual((REQ_IDLE, 0, 0), cmd[:3])
 
 
 if __name__ == "__main__":

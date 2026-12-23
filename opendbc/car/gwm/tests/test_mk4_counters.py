@@ -40,6 +40,22 @@ class TestMk4Counters(unittest.TestCase):
     stock[8], stock[24] = gwmcan.checksum(stock[9:16], 0xEF), gwmcan.checksum(stock[25:32], 0x87)
     self.assertEqual(gwmcan.create_longitudinal_command_mk4(CAN, bytes(stock), 0.5, False, False, False, False)[1], bytes(stock))
 
+  def test_inactive_long_idles_the_cameras_own_request(self):
+    # b9 REQ, b10-12 and b29-31 the states, b12 bit 5 STANDSTILL, b13 brake, b27-28 gas, as the camera sends them
+    def frame(request, state2, brake, gas, state):
+      dat = bytearray(64)
+      dat[9:14], dat[27:31] = [request, *state2, brake], [gas >> 8, gas & 0xFF, *state]
+      dat[8], dat[24] = gwmcan.checksum(dat[9:16], 0xEF), gwmcan.checksum(dat[25:32], 0x87)
+      return bytes(dat)
+
+    idle = frame(8, (0x7F, 0xFF, 0x00), 140, 0, (0, 0))
+    for request, *values in ((12, (0x7F, 0xFF, 0x80), 140, 300, (0x80, 0)), (13, (0x7F, 0xFF, 0x00), 110, 0, (0, 0)),
+                             (25, (0x7F, 0xFF, 0x20), 100, 0, (0, 0))):
+      self.assertEqual(gwmcan.create_longitudinal_command_mk4(CAN, frame(request, *values), 0., False, False, False, False)[1], idle, request)
+    for request in (4, 8, 20):
+      same = frame(request, (0x7F, 0xFF, 0x00), 140, 0, (0, 0))
+      self.assertEqual(gwmcan.create_longitudinal_command_mk4(CAN, same, 0., False, False, False, False)[1], same)
+
 
 if __name__ == "__main__":
   unittest.main()
