@@ -22,7 +22,7 @@ from opendbc.car.psa.psacan import psa_checksum
 from opendbc.car.rivian.riviancan import rivian_checksum
 from opendbc.car.ford.fordcan import FORD_CHECKSUM_FIELDS, ford_checksum
 from opendbc.car.mg.mgcan import mg_checksum
-from opendbc.car.gwm.gwmcan import GWM_RX_COUNTER, GWM_RX_CRC, gwm_checksum, gwm_setup_signal
+from opendbc.car.gwm.gwmcan import GWM_MK3_ONLY, GWM_RX_COUNTER, GWM_RX_CRC, gwm_checksum, gwm_setup_signal
 
 
 class SignalType:
@@ -292,11 +292,12 @@ def get_checksum_state(dbc_name: str) -> ChecksumState | None:
   elif dbc_name == "mg":
     return ChecksumState(SignalType.MG_CHECKSUM, mg_checksum, mg_setup_signal, checksum_pattern=r"Chksm|^ChLKARespToqPVHSC2$")
   elif dbc_name.startswith("gwm_haval_h6_"):
-    # the panda's RX-checked msgs: the packer fills their CRCs and counters, and carstate drops the frames the panda drops
-    # (bad CRC, or a counter that does not follow), so the stalk gestures judge the same frames (car/gwm/mk4_stalk.py).
-    # Counters only where the panda counts them (0x13B, 0xA1): other msgs' COUNTER (BRAKE2) does not run 0-14
-    return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, counter_fields=GWM_RX_COUNTER,
-                         checksum_pattern=r"^(CRC_X2D|CRC_X7F|B_CRC_X61|CRC2)$", checksum_fields={addr: () for addr in GWM_RX_CRC})
+    # what the panda checks, so that carstate reads the frames the panda reads
+    crcs = counters = frozenset(GWM_RX_CRC)
+    if dbc_name.startswith("gwm_haval_h6_mk4"):
+      crcs, counters = crcs - {GWM_MK3_ONLY}, GWM_RX_COUNTER
+    return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, counter_fields=counters,
+                         checksum_pattern=r"^(CRC_X2D|CRC_X7F|B_CRC_X61|CRC2|CRC)$", checksum_fields={addr: () for addr in crcs})
   elif dbc_name == "rivian_primary_actuator":
     return ChecksumState(SignalType.RIVIAN_CHECKSUM, rivian_checksum, rivian_setup_signal, checksum_pattern=r"_Checksum$")
   return None

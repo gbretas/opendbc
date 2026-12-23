@@ -42,20 +42,19 @@
 // Runtime state (safety, zeroed on every mode change):
 //   gwm_flex_lat_only  the current engagement came from a gentle DOWN: gwm_tx_hook rejects active longitudinal
 
-// called only for the RX checks with a counter: GWM_SPEED and GWM_ADAS_ACTIVATION, both at byte 7 (0-14)
-static uint8_t gwm_get_counter(const CANPacket_t *msg) {
-  return msg->data[7] & 0xFU;
+// Every 8-byte block of a message carries its own CRC8 (poly 0x1D, first byte) and 0-14 counter (last byte, low nibble).
+// GWM_RX_STEER_RELATED and GWM_GAS are checked on block B (bytes 8-15), where the EPS torque and gas signals used below
+// live; the other RX checks with a checksum or a counter on block A.
+static bool gwm_checks_block_b(const CANPacket_t *msg) {
+  return (msg->addr == GWM_RX_STEER_RELATED) || (msg->addr == GWM_GAS);
 }
 
-// 64-byte messages carry an independent CRC8 (poly 0x1D) per 8-byte block. GWM_RX_STEER_RELATED and
-// GWM_GAS validate block B (bytes 8-15), where the EPS torque / gas signals used below live; GWM_SPEED and
-// GWM_ADAS_ACTIVATION block A (byte 0). Called only for these four, the RX checks with a checksum.
+static uint8_t gwm_get_counter(const CANPacket_t *msg) {
+  return msg->data[gwm_checks_block_b(msg) ? 15U : 7U] & 0xFU;
+}
+
 static uint32_t gwm_get_checksum(const CANPacket_t *msg) {
-  uint32_t chksum = msg->data[0];
-  if ((msg->addr == GWM_RX_STEER_RELATED) || (msg->addr == GWM_GAS)) {
-    chksum = msg->data[8];
-  }
-  return chksum;
+  return msg->data[gwm_checks_block_b(msg) ? 8U : 0U];
 }
 
 static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
@@ -79,26 +78,22 @@ static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
     0xB2U, 0xAFU, 0x88U, 0x95U, 0xC6U, 0xDBU, 0xFCU, 0xE1U, 0x5AU, 0x47U, 0x60U, 0x7DU, 0x2EU, 0x33U, 0x14U, 0x09U,
     0x7FU, 0x62U, 0x45U, 0x58U, 0x0BU, 0x16U, 0x31U, 0x2CU, 0x97U, 0x8AU, 0xADU, 0xB0U, 0xE3U, 0xFEU, 0xD9U, 0xC4U
   };
-  uint8_t crc = 0x00U;
-  // block A: CRC at byte 0 covers bytes 1-7 (GWM_SPEED, the default; called only for the four checksum RX checks)
-  uint8_t xor_out = 0x7FU;
-  uint32_t start = 1U;
-
-  // xor_out constants derived from logged frames (routes 075b.../00000163 MK3, 04219e.../000000c3 MK4);
-  // 0x61 and 0x95 are constant across both platforms
+  // one constant per message, from logged frames
+  uint8_t xor_out = 0x7FU;  // GWM_SPEED
   if (msg->addr == GWM_ADAS_ACTIVATION) {
     xor_out = 0x2DU;
   } else if (msg->addr == GWM_RX_STEER_RELATED) {
-    // block B: CRC at byte 8 covers bytes 9-15
     xor_out = 0x61U;
-    start = 9U;
   } else if (msg->addr == GWM_GAS) {
-    // block B: CRC at byte 8 covers bytes 9-15 (GAS_POSITION)
     xor_out = 0x95U;
-    start = 9U;
+  } else if (msg->addr == GWM_BRAKE) {
+    xor_out = 0xEEU;  // MK3 only
   } else {
   }
 
+  // the 7 bytes after the CRC
+  uint8_t crc = 0x00U;
+  uint32_t start = gwm_checks_block_b(msg) ? 9U : 1U;
   for (uint32_t i = start; i < (start + 7U); i++) {
     crc = gwm_crc_lut[crc ^ msg->data[i]];
   }
@@ -314,20 +309,14 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   return !violation;
 }
 
-// Shared RX checks (hyundai-style macro so the two arrays can't diverge).
-// BRAKE2 checksum stays ignored: its block-A xor is 0xEE on MK3 but not constant on MK4, and this safety
-// mode is shared. Counters on GAS/BRAKE2/RX_STEER_RELATED ignored: logs show a systematic ~1/15 counter
-// irregularity. GAS and RX_STEER_RELATED carry a block-B checksum (see gwm_compute_checksum).
-#define GWM_COMMON_RX_CHECKS                                                                                                                                 \
-  {.msg = {{GWM_ADAS_ACTIVATION, GWM_MAIN_BUS, 8, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state, angle */              \
-  {.msg = {{GWM_SPEED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                      \
-  {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* gas pedal */                                \
-  {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* brake2 */          \
-  {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* eps feedback */                \
-  {.msg = {{GWM_STEER_CMD, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* stock steering cmd */ \
-  {.msg = {{GWM_CRUISE, GWM_CAMERA_BUS, 64, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* CRUISE_STATE, ACC */ \
-  {.msg = {{GWM_LONG_CONTROL, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* long control */ \
-  {.msg = {{GWM_BLIND_SPOT, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* blind spot */      \
+// RX checks shared by the MK3 and the MK4 (macro so the two arrays can't diverge)
+#define GWM_COMMON_RX_CHECKS                                                                                                                                                  \
+  {.msg = {{GWM_ADAS_ACTIVATION, GWM_MAIN_BUS, 8, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state, angle */                          \
+  {.msg = {{GWM_SPEED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                                  \
+  {.msg = {{GWM_STEER_CMD, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* stock steering cmd */  \
+  {.msg = {{GWM_CRUISE, GWM_CAMERA_BUS, 64, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* CRUISE_STATE, ACC */      \
+  {.msg = {{GWM_LONG_CONTROL, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* long control */     \
+  {.msg = {{GWM_BLIND_SPOT, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* blind spot */           \
   {.msg = {{GWM_HUD, GWM_CAMERA_BUS, 64, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* HUD */
 
 static safety_config gwm_init(uint16_t param) {
@@ -350,17 +339,23 @@ static safety_config gwm_init(uint16_t param) {
     {GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS, 8, .check_relay = false},  // MK4: set-speed UP click to camera
   };
 
+  // CRCs and counters verified on three MK3s
   static const RxCheck gwm_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
+    {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
+    {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
+    {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // EPS torque
   };
 
-  // MK4 op-cruise needs GWM_GEAR_STALK whitelisted so the rx hook is called for it (the arm lives there).
-  // 20 Hz periodic on the main bus; checksum/counter algorithm not reverse-engineered, so ignore both.
-  // Separate array so MK3 (which has no 0xC7) doesn't fault on a missing message.
+  // MK4: GWM_BRAKE's CRC constant changes from frame to frame, GWM_GEAR_STALK's CRC is unknown, and no counter but the common
+  // ones has been verified. An array of its own, as the MK3 has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
   static const RxCheck gwm_op_cruise_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
-    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // MK4: DOWN-detent engage gesture
-    {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // MK4: driver gas pedal
+    {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
+    {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // engage gestures
+    {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
   };
 
   // OP_CRUISE and ANGLE_CONTROL describe the car (MK4), not an experimental feature: read them in release builds too,

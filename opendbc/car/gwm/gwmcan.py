@@ -169,7 +169,7 @@ def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torqu
     "B_BYPASSME_1",
     "B_BYPASSME_2",
     "B_RX_EPS_TORQUE",
-    "B_COUNTER",
+    "COUNTER",
     "B_BYPASSME_3",
   ]}
 
@@ -324,8 +324,9 @@ def gwm_basic_chksum_for_0x12B(d: bytearray) -> int:
 
 # The RX-checked messages' CRCs as the panda checks them (safety/modes/gwm.h gwm_compute_checksum):
 # address -> (first covered byte, xor_out); each CRC sits in the byte before the 7 bytes it covers.
-GWM_RX_CRC = {0xA1: (1, 0x2D), 0x13B: (1, 0x7F), 0x147: (9, 0x61), 0x60: (9, 0x95)}
-# the RX-checked messages whose counter the panda checks (gwm_get_counter)
+GWM_RX_CRC = {0xA1: (1, 0x2D), 0x13B: (1, 0x7F), 0x147: (9, 0x61), 0x60: (9, 0x95), 0x120: (1, 0xEE)}
+GWM_MK3_ONLY = 0x120  # BRAKE2: neither checked on the MK4
+# those whose counter the panda checks on the MK4 too; on the MK3 it checks them all
 GWM_RX_COUNTER = frozenset({0xA1, 0x13B})
 
 

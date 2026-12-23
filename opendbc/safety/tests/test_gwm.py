@@ -219,6 +219,12 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     msg[0].data[8] ^= 0xFF
     self.assertFalse(self._rx(msg))
 
+    # brake (0x120 block A checksum)
+    self.assertTrue(self._rx(self._user_brake_msg(0)))
+    msg = self._user_brake_msg(0)
+    msg[0].data[0] ^= 0xFF
+    self.assertFalse(self._rx(msg))
+
 
 class TestGwmOpCruiseSafety(common.SafetyTestBase):
   """MK4 owns its own cruise loop (pcmCruise=False): the panda arms controls on the DOWN detent of the
