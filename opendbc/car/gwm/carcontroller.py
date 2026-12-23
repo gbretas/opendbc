@@ -75,6 +75,7 @@ class CarController(CarControllerBase):
     self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO
     self.steer_cmd_active_last = False
     self.driver_ended = False       # brake or stalk UP since openpilot engaged
+    self.driver_ended_long = False  # gentle stalk DOWN since the ACC engaged: only steering is left
 
     # longitudinal
     self.regen_brake = False        # MK4_REGEN_*
@@ -308,6 +309,7 @@ class CarController(CarControllerBase):
     if self.is_mk4:
       # the panda ends controls on the frame the driver brakes or taps UP; openpilot disengages a step or two later
       self.driver_ended = CC.enabled and (self.driver_ended or CS.out.brakePressed or bool(CS.prev_cancel))
+      self.driver_ended_long = CC.longActive and (self.driver_ended_long or CS.gentle_pull)
       lat_active = self.lat_latch.update(CC.latActive and not self.driver_ended, CS.out.steeringTorque, CS.out.steeringAngleDeg,
                                          actuators.steeringAngleDeg, CS.out.vEgoRaw * CV.MS_TO_KPH, self.lane_change_dir(CC, CS))
 
@@ -381,7 +383,7 @@ class CarController(CarControllerBase):
 
     long_active = CC.longActive
     if self.is_mk4:
-      long_active = bool(long_active and not (self.driver_ended or CS.out.gasPressed))
+      long_active = bool(long_active and not (self.driver_ended or self.driver_ended_long or CS.out.gasPressed))
       self.update_start(actuators, long_active, CS.out.vEgoRaw)
       self.update_hold(actuators, long_active, CS.out.vEgo)
 

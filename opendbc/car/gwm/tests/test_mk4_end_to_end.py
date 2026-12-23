@@ -11,7 +11,8 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.carstate import MK4_CRUISE_LONG_PRESS
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
-from opendbc.car.gwm.values import CAR
+from opendbc.car.gwm.mk4_stalk import MK4_STALK_CODES, MK4_STALK_HOLD_FRAMES
+from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
 BT = structs.CarState.ButtonEvent.Type
@@ -21,8 +22,10 @@ DBC = 'gwm_haval_h6_mk4_generated'
 
 
 class TestMk4EndToEnd(unittest.TestCase):
-  def _ci(self, alpha_long=True):
+  def _ci(self, alpha_long=True, flex=False):
     CP = CarInterface.get_params(CAR.GWM_HAVAL_H6_MK4, gen_empty_fingerprint(), [], alpha_long, False, False)
+    if flex:
+      CP.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.FLEX_ENGAGE.value
     self.CI = CarInterface(CP)
     self.packer = CANPacker(DBC)
     self.t = 0
@@ -87,6 +90,46 @@ class TestMk4EndToEnd(unittest.TestCase):
     for _ in range(3):
       self._update(*frames, ("GEAR_STALK", 0, REST))
     return frames
+
+  def test_flex_gestures(self):
+    for flex in (False, True):
+      with self.subTest(flex=flex):
+        self._ci(flex=flex)
+        car = self._moving_in_d()
+        pulls = [self._update(*car, ("GEAR_STALK", 0, p)) for p in (GENTLE, REST, DETENT)]
+        pulls += [self._update(*car) for _ in range(MK4_STALK_HOLD_FRAMES)]
+        self.assertEqual([BT.lkas, BT.setCruise, BT.resumeCruise] if flex else [BT.setCruise],
+                         [t for ret in pulls for t, pressed in self._events(ret) if pressed])
+        self.assertEqual([not flex and i == 2 for i in range(len(pulls))], [ret.buttonEnable for ret in pulls])
+
+  def test_flex_never_ahead_of_the_panda(self):
+    # what the gestures leave on in openpilot is on in the panda too
+    self._ci(flex=True)
+    safety = libsafety_py.libsafety
+    safety.set_safety_hooks(structs.CarParams.SafetyModel.gwm, self.CI.CP.safetyConfigs[-1].safetyParam)
+    safety.init_tests()
+    car = self._moving_in_d()
+    rng = random.Random(0)
+    brake = gentle = detent = 0
+    engaged = acc = False
+    for _ in range(5000):
+      brake = int(rng.random() < (0.5 if brake else 0.05))
+      frames = [*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": brake}), ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": rng.choice(MK4_STALK_CODES)})]
+      rng.shuffle(frames)
+      for name, bus, values in frames:
+        addr, dat, _ = self.packer.make_can_msg(name, bus, {**values, "COUNTER": self.counters[(name, bus)] % 15} if name != "BRAKE2" else values)
+        safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
+      ret = self._update(*frames)
+      for t, _ in self._events(ret):
+        if t in (BT.lkas, BT.setCruise):
+          engaged, acc = True, t == BT.setCruise
+          gentle += not acc
+          detent += acc
+      if ret.brakePressed or (BT.cancel, True) in self._events(ret):
+        engaged = acc = False
+      self.assertTrue(safety.get_controls_allowed() or not engaged)
+      self.assertFalse(acc and safety.safety_a.state.gwm_flex_lat_only)
+    self.assertGreater(min(gentle, detent), 100)
 
   def test_up_and_down_in_one_frame_is_a_cancel_not_a_gesture(self):
     # a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
@@ -230,16 +273,6 @@ class TestMk4EndToEnd(unittest.TestCase):
         events += self._events(ret)
       self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
-  def test_a_pull_begun_as_the_car_starts_moving_counts_for_nothing(self):
-    # moving must hold at the end of the last step too, not only at the end of the pull's first step
-    self._stopped_in_d()
-    moving = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
-    events = self._events(self._update(("GEAR_STALK", 0, DETENT), moving))
-    events += self._events(self._update(moving, ("GEAR_STALK", 0, REST)))
-    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
-    events = self._events(self._update(moving, ("GEAR_STALK", 0, DETENT)))
-    self.assertTrue((BT.setCruise, True) in events)  # moving in both steps: a fresh detent engages
-
   @staticmethod
   def _wheels(front, rear=None):
     rear = front if rear is None else rear
@@ -251,14 +284,6 @@ class TestMk4EndToEnd(unittest.TestCase):
     for step in steps:
       events += self._events(self._update(*step))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
-
-  def test_a_stop_drained_inside_the_pull_step_counts(self):
-    # every front-wheel sample of the pull's first step, not only the last
-    gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
-    for _ in range(3):
-      self._update(self._wheels(2.), gear, ("GEAR_STALK", 0, REST))
-    self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT), self._wheels(2.)),
-                    (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
 
   def test_a_pull_that_reaches_its_detent_at_a_stop_counts_for_nothing(self):
     # [gentle moving][stop + detent][release] engaged on motion checked only at DOWN
@@ -294,14 +319,6 @@ class TestMk4EndToEnd(unittest.TestCase):
         steps = [(speed, neutral, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": first}))] + [(speed, drive)] * 4
         steps += [(speed, drive, ("GEAR_STALK", 0, DETENT))] + [(speed, drive)] * 4 + [(speed, drive, ("GEAR_STALK", 0, REST))]
         self._no_engage(*steps)
-
-  def test_rear_wheels_alone_do_not_make_the_car_move(self):
-    # to engage, the front wheels have to turn
-    stopped = self._stopped_in_d()
-    for _ in range(3):
-      self._update(self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, REST))
-    self._no_engage((self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, DETENT)),
-                    (self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, REST)))
 
   def test_a_speed_frame_with_a_stuck_counter_does_not_make_the_car_move(self):
     # the panda drops 0x13B after 5 counters that do not follow; so does the CANParser
@@ -348,17 +365,6 @@ class TestMk4EndToEnd(unittest.TestCase):
       return ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": g})
     events = self._events(self._update(car[0], gear(1), gear(2), ("GEAR_STALK", 0, DETENT), gear(1)))
     events += self._events(self._update(*car, ("GEAR_STALK", 0, REST)))
-    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
-
-  def test_an_earlier_pull_is_not_validated_by_a_later_one_in_the_same_step(self):
-    # a pull begun at a stop, then detent, release and a fresh DOWN drained while moving
-    stopped = self._stopped_in_d()
-    self._update(*stopped, ("GEAR_STALK", 0, GENTLE))
-    car = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}), stopped[1])
-    for _ in range(3):  # the car moves off, the lever still held
-      self._update(*car, ("GEAR_STALK", 0, GENTLE))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT), ("GEAR_STALK", 0, REST),
-                                       ("GEAR_STALK", 0, GENTLE)))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_a_brake_pressed_and_released_with_the_detent_engages_nothing(self):

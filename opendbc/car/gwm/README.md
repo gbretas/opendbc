@@ -26,6 +26,6 @@ once, with those bytes as they came and the counter one step on: a counter that 
 
 - The DOWN detent of the gear stalk, in D, moving and with the brake up: steering and ACC.
 - The brake or any UP ends both, in openpilot and in the panda. Nothing comes back on its own.
-- With `FLEX_ENGAGE`, the panda also takes a gentle DOWN released before the detent, for steering only.
+- With `FLEX_ENGAGE`, a gentle DOWN released before the detent is steering only, and openpilot decides what a detent turns on.
 
 `mk4_stalk.py` has the gestures, and `docs/mk4_lat_latch.md` how the wheel goes to the driver and back.

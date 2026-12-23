@@ -66,6 +66,10 @@ class GwmSafetyFlags(IntFlag):
   FLEX_ENGAGE = 4
 
 
+def flex_engage(CP: CarParams) -> bool:
+  return bool(CP.safetyConfigs[-1].safetyParam & GwmSafetyFlags.FLEX_ENGAGE)
+
+
 @dataclass
 class GWMCarDocs(CarDocs):
   package: str = "Adaptive Cruise Control (ACC) & Lane Assist"

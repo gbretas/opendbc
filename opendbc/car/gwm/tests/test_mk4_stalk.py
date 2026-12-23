@@ -1,6 +1,9 @@
 import unittest
 
-from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
+from opendbc.car import structs
+from opendbc.car.gwm.carstate import CarState
+from opendbc.car.gwm.mk4_stalk import MK4_STALK_HOLD_FRAMES, Mk4StalkGestures
+from opendbc.car.gwm.values import GwmSafetyFlags
 
 # GEAR_STALK_POSITION as the lever sends it
 GENTLE, DETENT, REST, UP, FURTHER_UP = 0x4B, 0x5A, 0x0F, 0x2D, 0x3C
@@ -14,11 +17,53 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.g = Mk4StalkGestures()
     self.step(REST)
 
-  def step(self, *frames, brake=False, brake_last=None, cancel=False, gear_d=True, moving=True, counters_ok=True):
-    return self.g.update(frames, brake=brake, brake_last=brake if brake_last is None else brake_last, cancel=cancel,
-                         gear_d=gear_d, moving=moving, counters_ok=counters_ok)
+  def step(self, *frames, brake=False, brake_last=None, cancel=False, gear_d=True, counters_ok=True):
+    self.gentle, engage, self.held = self.g.update(frames, brake=brake, brake_last=brake if brake_last is None else brake_last,
+                                                   cancel=cancel, gear_d=gear_d, counters_ok=counters_ok)
+    return engage
 
-  def test_the_detent_is_the_only_gesture(self):
+  def test_gentle(self):
+    # on the release, and only of a pull short of the detent
+    for pull, gentle in (((GENTLE, REST), True), ((GENTLE, UP), False), ((GENTLE, DETENT, REST), False),
+                         ((GENTLE, DETENT, GENTLE, REST), False), ((GENTLE, REST, DETENT), True), ((GENTLE, REST, REST), True)):
+      for one_step in (True, False):
+        with self.subTest(pull=pull, one_step=one_step):
+          self.setUp()
+          seen = False
+          for frames in ([pull] if one_step else [(p,) for p in pull]):
+            self.step(*frames)
+            seen |= self.gentle
+          self.assertEqual(gentle, seen)
+
+  def test_gentle_needs_what_the_detent_does(self):
+    for void in ({"brake": True}, {"gear_d": False}, {"cancel": True}, {"counters_ok": False}):
+      with self.subTest(void=void):
+        self.setUp()
+        self.step(GENTLE)
+        self.step(REST, **void)
+        self.assertFalse(self.gentle)
+
+  def _hold(self, n, **kwargs):
+    return [i for i in range(1, n + 1) if self.step(DETENT, **kwargs) or self.held]
+
+  def test_held(self):
+    # the detent itself, then once after the hold
+    self.assertEqual([1, MK4_STALK_HOLD_FRAMES], self._hold(5 * MK4_STALK_HOLD_FRAMES))
+    self.step(REST)
+    self.assertEqual([1], self._hold(MK4_STALK_HOLD_FRAMES - 1))
+    self.step(REST)
+    self.assertFalse(self.held)
+
+  def test_not_held_once_interrupted(self):
+    # what ends controls in the panda, which takes only a fresh detent
+    for void in ({"brake": True}, {"gear_d": False}, {"cancel": True}, {"counters_ok": False}):
+      with self.subTest(void=void):
+        self.setUp()
+        self._hold(10)
+        self.step(DETENT, **void)
+        self.assertEqual([], self._hold(2 * MK4_STALK_HOLD_FRAMES))
+
+  def test_the_detent_is_the_only_engage(self):
     self.assertFalse(self.step(GENTLE))
     self.assertFalse(self.step(REST))  # a gentle DOWN short of the detent is nothing
     self.assertTrue(self.step(DETENT))
@@ -82,7 +127,7 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertTrue(self.step(DETENT))
 
   def test_a_byte_the_lever_never_sends_starts_no_pull(self):
-    # moving in D throughout, 0F 5B 5A stayed off but 4B 0F 5B 5A engaged on the gentle pull's
+    # in D throughout, 0F 5B 5A stayed off but 4B 0F 5B 5A engaged on the gentle pull's
     # eligibility; a release ends the pull, so neither does
     for frames in ((REST, 0x5B, DETENT), (GENTLE, REST, 0x5B, DETENT)):
       with self.subTest(frames=frames):
@@ -122,23 +167,9 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.step(GENTLE)
     self.assertFalse(self.step(DETENT, gear_d=False))
 
-  def test_a_pull_with_a_step_at_a_stop_counts_for_nothing(self):
-    # a stop at the start of the pull, at its detent or in between voids it
-    self.step(GENTLE, moving=False)
-    self.assertFalse(self.step(DETENT))
-    self.assertFalse(self.step(REST))
-    self.step(GENTLE)
-    self.assertFalse(self.step(DETENT, moving=False))
-    self.assertFalse(self.step(REST))
-    self.step(GENTLE)
-    self.step(GENTLE, moving=False)
-    self.assertFalse(self.step(DETENT))
-    self.step(REST)
-    self.assertTrue(self.step(GENTLE, DETENT))  # a fresh pull, moving throughout
-
   def test_an_event_keeps_its_own_pull_eligibility(self):
     # a fresh DOWN later in the step must not validate an earlier pull's event
-    for void in ({"moving": False}, {"gear_d": False}, {"cancel": True}, {"counters_ok": False}):
+    for void in ({"gear_d": False}, {"cancel": True}, {"counters_ok": False}):
       with self.subTest(void=void):
         self.setUp()
         self.step(GENTLE, **void)
@@ -161,29 +192,12 @@ class TestMk4StalkGestures(unittest.TestCase):
     self.assertFalse(self.step(UP, cancel=True))
 
 
-class TestMk4StalkCancel(unittest.TestCase):
-  def test_any_up_cancels(self):
-    # a light UP tap set only GEAR_STALK.STALK_UP and openpilot stayed engaged
-    self.assertTrue(mk4_stalk_cancel(ap_cancel=False, stalk_up=True))
-    self.assertTrue(mk4_stalk_cancel(ap_cancel=True, stalk_up=True))
-    self.assertTrue(mk4_stalk_cancel(ap_cancel=True, stalk_up=False))
-    self.assertFalse(mk4_stalk_cancel(ap_cancel=False, stalk_up=False))
-
-
 class TestMk4ButtonEnable(unittest.TestCase):
-  @classmethod
-  def setUpClass(cls):
-    try:
-      from opendbc.car.gwm.carstate import CarState
-      from opendbc.car import structs
-    except ImportError as e:
-      raise unittest.SkipTest(str(e)) from e
-    cls.CarState = CarState
-    cls.ButtonType = structs.CarState.ButtonEvent.Type
+  ButtonType = structs.CarState.ButtonEvent.Type
 
-  def _cs(self):
-    obj = self.CarState.__new__(self.CarState)
-    obj.CP = type("CP", (), {"pcmCruise": False})()
+  def _cs(self, flex=False):
+    obj = CarState.__new__(CarState)
+    obj.CP = structs.CarParams(pcmCruise=False, safetyConfigs=[{"safetyParam": GwmSafetyFlags.FLEX_ENGAGE.value if flex else 0}])
     return obj
 
   def _be(self, typ, pressed):
@@ -193,6 +207,9 @@ class TestMk4ButtonEnable(unittest.TestCase):
     cs = self._cs()
     self.assertTrue(cs.update_button_enable([self._be(self.ButtonType.setCruise, True)]))
     self.assertFalse(cs.update_button_enable([self._be(self.ButtonType.setCruise, False)]))
+
+  def test_selfdrived_decides_with_flex(self):
+    self.assertFalse(self._cs(flex=True).update_button_enable([self._be(self.ButtonType.setCruise, True)]))
 
   def test_wheel_does_not_enable(self):
     cs = self._cs()

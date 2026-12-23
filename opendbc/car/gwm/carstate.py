@@ -2,9 +2,9 @@ from opendbc.car import Bus, create_button_events, structs
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.gwm.values import DBC, CAR
+from opendbc.car.gwm.values import DBC, CAR, flex_engage
 from opendbc.car.gwm.gwmcan import GWM_MK4_RX_COUNTER
-from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
+from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures
 import copy
 
 GearShifter = structs.CarState.GearShifter
@@ -28,6 +28,7 @@ MK4_STEER_PRESSED_OFF = 120
 MK4_STEER_PRESSED_LC_ON = 110
 MK4_STEER_PRESSED_LC_OFF = 85
 MK4_STEER_PRESSED_LC_FRAMES = 10
+MK4_ENGAGE_MIN_SPEED = 0.5  # m/s
 MK4_LANE_CHANGE_MIN_SPEED = 20 * CV.MPH_TO_MS  # LANE_CHANGE_SPEED_MIN in openpilot's desire_helper.py
 
 
@@ -57,6 +58,7 @@ class CarState(CarStateBase):
 
     # MK4 stalk and wheel buttons
     self.stalk_gestures = Mk4StalkGestures()
+    self.gentle_pull = False  # in this step, flex engage only
     self.prev_speed_up = 0
     self.prev_speed_down = 0
     self.prev_raw_speed_up = 0
@@ -67,7 +69,6 @@ class CarState(CarStateBase):
     self.scroll_down_idle = MK4_SCROLL_DEBOUNCE
     self.prev_cancel = 0
     self.prev_gear_all_d = False   # every DRIVE_GEAR frame of the last step was D
-    self.prev_front_kph = 0.0      # the slower front wheel at the end of the last step
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.main]
@@ -156,25 +157,28 @@ class CarState(CarStateBase):
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # every frame of the step; a light UP shows only on GEAR_STALK
       stalk_up = bool(cp.vl["GEAR_STALK"]["STALK_UP"]) or any(cp.vl_all["GEAR_STALK"]["STALK_UP"])
-      cancel = mk4_stalk_cancel(cancel or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"]), stalk_up)
+      cancel = cancel or stalk_up or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"])
       # a brake released within the step: the panda ended controls on its press
       brake_any = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"]) or any(cp.vl_all["GAS_PEDAL"]["BRAKE_PRESSED"])
       cancel = cancel or (brake_any and not ret.brakePressed)
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # openpilot's own cruise (pcmCruise=False), engaged by the DOWN detent (mk4_stalk). DOWN is also the N->D shift, so it
-      # counts only in D and moving: every gear frame of this step and the last, as N and back to D in one step is a shift
+      # openpilot's own cruise (pcmCruise=False), engaged by the DOWN gestures (mk4_stalk). DOWN is also the N->D shift, so it
+      # counts only in D: every gear frame of this step and the last, as N and back to D in one step is a shift
       gear_all_d = drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
       gear_d = gear_all_d and self.prev_gear_all_d
-      # every front wheel sample of this step and the last of the one before
-      speeds = cp.vl_all["WHEEL_SPEEDS"]
-      front_kph = min(cp.vl["WHEEL_SPEEDS"]["FRONT_LEFT_WHEEL_SPEED"], cp.vl["WHEEL_SPEEDS"]["FRONT_RIGHT_WHEEL_SPEED"])
-      front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
-      stalk = cp.vl_all["GEAR_STALK"]
-      engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
-                                          brake=brake_any, brake_last=ret.brakePressed,
-                                          cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
-                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_MK4_RX_COUNTER))
+      gentle, engage, held = self.stalk_gestures.update(cp.vl_all["GEAR_STALK"]["GEAR_STALK_POSITION"], brake=brake_any,
+                                                        brake_last=ret.brakePressed, cancel=cancel, gear_d=gear_d,
+                                                        counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_MK4_RX_COUNTER))
+      moving = ret.vEgoRaw > MK4_ENGAGE_MIN_SPEED
+      self.gentle_pull = gentle and flex_engage(self.CP)
+      presses = []
+      if self.gentle_pull:
+        presses.append(ButtonType.lkas)
+      if engage and moving:
+        presses.append(ButtonType.setCruise)
+      if held and moving and flex_engage(self.CP):
+        presses.append(ButtonType.resumeCruise)
 
       # a click is one frame
       raw_speed_up = int(bool(cp.vl["WHEEL_ACC_BUTTONS"]["AP_INCREASE_SPEED_COMMAND"])
@@ -193,7 +197,7 @@ class CarState(CarStateBase):
       self.scroll_up_hold = max(0, self.scroll_up_hold - 1)
       self.scroll_down_hold = max(0, self.scroll_down_hold - 1)
       ret.buttonEvents = [
-        *([structs.CarState.ButtonEvent(pressed=p, type=ButtonType.setCruise) for p in (True, False)] if engage else []),
+        *(structs.CarState.ButtonEvent(pressed=p, type=t) for t in presses for p in (True, False)),
         *create_button_events(speed_up, self.prev_speed_up, {1: ButtonType.accelCruise}),
         *create_button_events(speed_down, self.prev_speed_down, {1: ButtonType.decelCruise}),
         *create_button_events(int(cancel), self.prev_cancel, {1: ButtonType.cancel}),
@@ -201,7 +205,6 @@ class CarState(CarStateBase):
       self.prev_speed_up, self.prev_speed_down = speed_up, speed_down
       self.prev_cancel = int(cancel)
       self.prev_gear_all_d = gear_all_d
-      self.prev_front_kph = front_kph
 
       ret.cruiseState.available = bool(drive_mode == 1) and not ret.accFaulted
     else:
@@ -221,11 +224,8 @@ class CarState(CarStateBase):
     return ret
 
   def update_button_enable(self, buttonEvents):
-    if not self.CP.pcmCruise:
-      for b in buttonEvents:
-        if b.type == ButtonType.setCruise and b.pressed:
-          return True
-    return False
+    # with flex engage, selfdrived decides what each gesture turns on
+    return not self.CP.pcmCruise and any(b.type == ButtonType.setCruise and b.pressed for b in buttonEvents) and not flex_engage(self.CP)
 
   @staticmethod
   def get_can_parsers(CP):

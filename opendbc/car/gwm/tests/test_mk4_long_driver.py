@@ -7,11 +7,11 @@ from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.gwm.gwmcan import MK4_GAS_COAST, checksum
 from opendbc.car.gwm.interface import CarInterface
-from opendbc.car.gwm.values import CAR
+from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
-STALK_REST, STALK_DETENT, STALK_UP = 0x0F, 0x5A, 0x2D
+STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP = 0x0F, 0x4B, 0x5A, 0x2D
 REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
 
 
@@ -27,8 +27,10 @@ class AccCmd(NamedTuple):
 class LongSim:
   """10 ms steps, the camera's ACC_CMD on every second one. Every frame sent must be the camera's next one and pass the panda."""
 
-  def __init__(self):
+  def __init__(self, flex=False):
     CP = CarInterface.get_params(CAR.GWM_HAVAL_H6_MK4, gen_empty_fingerprint(), [], True, False, False)
+    if flex:
+      CP.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.FLEX_ENGAGE.value
     self.CI = CarInterface(CP)
     self.packer = CANPacker('gwm_haval_h6_mk4_generated')
     self.safety = libsafety_py.libsafety
@@ -51,7 +53,7 @@ class LongSim:
     wheels = {f"{w}_WHEEL_SPEED": kph for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     frames = [self.packer.make_can_msg(name, 0, values) for name, values in (
       ("WHEEL_SPEEDS", wheels), ("BRAKE2", {"PEDAL_BRAKE_PRESSED": int(brake)}), ("GAS_PEDAL", {"GAS_PEDAL_USER": 20 * gas}),
-      ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}))]
+      ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}), ("DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1}))]
     camera = [self.camera_frame(camera_request, camera_speed)] if self.frame % 2 == 0 else []
     frames += [(0x143, dat, 2) for dat in camera]
     for addr, dat, bus in frames:
@@ -93,6 +95,20 @@ class TestMk4LongDriver(unittest.TestCase):
             self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
             for cmd in sim.run(2, LongCtrlState.pid, accel, kph=36., camera_request=camera_request, **driver):
               self.assertEqual((REQ_IDLE, 0, 0), cmd[:3])
+
+  def test_a_gentle_pull_ends_gas_and_brake_only_with_flex(self):
+    # in the step the panda goes to steering only
+    for flex in (False, True):
+      for accel, request in ((1., REQ_GAS), (-1., REQ_BRAKE)):
+        with self.subTest(flex=flex, accel=accel):
+          sim = LongSim(flex)
+          sim.run(10, LongCtrlState.pid, accel, kph=36.)
+          sim.run(2, LongCtrlState.pid, accel, kph=36., stalk=STALK_GENTLE)
+          for cmd in sim.run(4, LongCtrlState.pid, accel, kph=36.):
+            self.assertEqual(REQ_IDLE if flex else request, cmd.request)
+          sim.step(active=False, kph=36.)
+          sim.step(active=False, kph=36., stalk=STALK_DETENT)
+          self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
 
 
 if __name__ == "__main__":
