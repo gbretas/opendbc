@@ -11,7 +11,6 @@
 #define GWM_STEER_CMD           0x12BU // TX from OP to EPS
 #define GWM_CRUISE              0x2ABU
 #define GWM_LONG_CONTROL        0x143U // TX from OP to PCM
-#define GWM_BLIND_SPOT          0x16FU
 #define GWM_HUD                 0x23DU
 #define GWM_GEAR_STALK          0xC7U  // RX, MK4: gear stalk
 // GEAR_STALK_POSITION (byte 1), as the lever sends it: each bit with its complement
@@ -327,14 +326,14 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   return !violation;
 }
 
-// RX checks shared by the MK3 and the MK4 (macro so the two arrays can't diverge)
+// RX checks shared by the MK3 and the MK4 (macro so the two arrays can't diverge). The camera's are the frames openpilot patches
+// and sends on.
 #define GWM_COMMON_RX_CHECKS                                                                                                                                                  \
   {.msg = {{GWM_ADAS_ACTIVATION, GWM_MAIN_BUS, 8, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state, angle */                          \
   {.msg = {{GWM_SPEED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                                  \
   {.msg = {{GWM_STEER_CMD, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* stock steering cmd */  \
   {.msg = {{GWM_CRUISE, GWM_CAMERA_BUS, 64, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* CRUISE_STATE, ACC */      \
   {.msg = {{GWM_LONG_CONTROL, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* long control */     \
-  {.msg = {{GWM_BLIND_SPOT, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* blind spot */           \
   {.msg = {{GWM_HUD, GWM_CAMERA_BUS, 64, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* HUD */
 
 static safety_config gwm_init(uint16_t param) {
@@ -367,9 +366,7 @@ static safety_config gwm_init(uint16_t param) {
   // has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
   static const RxCheck gwm_mk4_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
-    {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
-    {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // engage gestures
     {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
   };

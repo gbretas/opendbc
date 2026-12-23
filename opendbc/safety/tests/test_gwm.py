@@ -145,10 +145,10 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
           self.assertEqual(value == only, self._tx(msg), f"{byte=} {value=:#x}")
 
   def test_config_per_flag(self):
-    # RX checks: 10 shared, + GEAR_STALK and GAS_PEDAL on the MK4. TX: 4 lateral msgs, + longitudinal,
+    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + longitudinal,
     # ACC cluster and set-speed click with LONG_CONTROL (debug builds only; release panda builds never set it)
     long, mk4 = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.MK4
-    for param, rx_len, tx_len in ((0, 10, 4), (long, 10, 7), (mk4, 12, 4), (long | mk4, 12, 7)):
+    for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 7), (mk4, 9, 4), (long | mk4, 9, 7)):
       self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
       cfg = self.safety.safety_a.setup.current_safety_config
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")
@@ -928,7 +928,7 @@ class TestGwmMk4TxSafety(common.SafetyTest):
   SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
   # attr-only tests from CarSafetyTest (this class skips the rest of that suite, which needs
-  # the per-platform message builders and flag-dependent cruise semantics); the RX ones run on the 12-entry MK4 table
+  # the per-platform message builders and flag-dependent cruise semantics); the RX ones run on the MK4's table
   DBC = "gwm_haval_h6_mk4_generated"
   RX_QUALITY_FLAGS = common.CarSafetyTest.RX_QUALITY_FLAGS
   test_relay_malfunction = common.CarSafetyTest.test_relay_malfunction
