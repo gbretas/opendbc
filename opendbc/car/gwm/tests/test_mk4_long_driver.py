@@ -6,13 +6,14 @@ from typing import NamedTuple
 from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.gwm.gwmcan import MK4_GAS_COAST, checksum
-from opendbc.car.gwm.interface import CarInterface
+from opendbc.car.gwm.interface import MK4_ACC_OFF_FRAMES, CarInterface
 from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP = 0x0F, 0x4B, 0x5A, 0x2D
 REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
+ACC_INACTIVE, ACC_AVAILABLE, ACC_ACTIVE = 1, 2, 3
 
 
 class AccCmd(NamedTuple):
@@ -48,17 +49,19 @@ class LongSim:
     return bytes(dat)
 
   def step(self, state=LongCtrlState.off, accel=0., active=True, kph=0., brake=False, gas=False, stalk=STALK_REST,
-           camera_request=REQ_IDLE, camera_speed=50):
+           camera_request=REQ_IDLE, camera_speed=50, camera_acc=ACC_ACTIVE, pressure=0):
     self.frame += 1
     wheels = {f"{w}_WHEEL_SPEED": kph for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
     frames = [self.packer.make_can_msg(name, 0, values) for name, values in (
       ("WHEEL_SPEEDS", wheels), ("BRAKE2", {"PEDAL_BRAKE_PRESSED": int(brake)}), ("GAS_PEDAL", {"GAS_PEDAL_USER": 20 * gas}),
-      ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}), ("DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1}))]
+      ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}), ("DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1}), ("BRAKE", {"BRAKE_PRESSURE": pressure}))]
     camera = [self.camera_frame(camera_request, camera_speed)] if self.frame % 2 == 0 else []
     frames += [(0x143, dat, 2) for dat in camera]
+    if self.frame % 10 == 0:
+      frames.append(self.packer.make_can_msg("ACC", 2, {"CRUISE_STATE_2": camera_acc}))
     for addr, dat, bus in frames:
       self.safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, bytes(dat)))
-    self.CI.update([(self.frame * 10_000_000, frames)])
+    self.CS = self.CI.update([(self.frame * 10_000_000, frames)])
 
     CC = structs.CarControl.new_message()
     CC.enabled = CC.longActive = active
@@ -109,6 +112,20 @@ class TestMk4LongDriver(unittest.TestCase):
           sim.step(active=False, kph=36.)
           sim.step(active=False, kph=36., stalk=STALK_DETENT)
           self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
+
+  def test_fault_when_the_camera_acc_goes_inactive(self):
+    # the car then ignores openpilot's brake, unlike when available or already braking. At a standstill it stays put.
+    sim = LongSim()
+    for camera_acc, kph, pressure in ((ACC_ACTIVE, 36., 0), (ACC_AVAILABLE, 36., 0), (ACC_INACTIVE, 36., 200), (ACC_INACTIVE, 0., 0), (ACC_ACTIVE, 36., 0)):
+      sim.run(3 * MK4_ACC_OFF_FRAMES, LongCtrlState.stopping if kph == 0. else LongCtrlState.pid, -1., kph=kph, camera_acc=camera_acc, pressure=pressure)
+      self.assertFalse(sim.CS.accFaulted)
+    sim.run(MK4_ACC_OFF_FRAMES, LongCtrlState.pid, -1., kph=36., camera_acc=ACC_INACTIVE)
+    self.assertFalse(sim.CS.accFaulted)
+    sim.run(10, LongCtrlState.pid, -1., kph=36., camera_acc=ACC_INACTIVE)
+    self.assertTrue(sim.CS.accFaulted)
+    # gone with the ACC, so that the driver can engage again
+    sim.run(2, active=False, kph=36., camera_acc=ACC_INACTIVE)
+    self.assertFalse(sim.CS.accFaulted)
 
 
 if __name__ == "__main__":
