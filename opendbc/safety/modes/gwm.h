@@ -303,6 +303,8 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   }
 
   if (msg_matches(msg, GWM_LONG_CONTROL, GWM_MAIN_BUS)) {
+    const int GWM_BRAKE_RELEASED = 41;  // BRAKE_CMD -41, what the MK4 camera sends while it drives with gas
+    uint8_t request = msg->data[9] & 0x1FU;  // BRAKE_OR_GAS_REQ
     int brake_raw = 181 - (int)msg->data[13];
     int gas_raw = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
     // OP_CRUISE + user brake: keep lat (controls_allowed) but reject active ACC.
@@ -316,6 +318,16 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     } else {
       violation = longitudinal_brake_checks(brake_raw, GWM_LONG_LIMITS) || longitudinal_gas_checks(gas_raw, GWM_LONG_LIMITS);
     }
+
+    // never gas and brake at once: each only with its own request, and nothing with any other
+    if (request == 12U) {
+      violation |= brake_raw > GWM_BRAKE_RELEASED;
+    } else if (request == 13U) {
+      violation |= gas_raw != GWM_LONG_LIMITS.inactive_gas;
+    } else {
+      violation |= (gas_raw != GWM_LONG_LIMITS.inactive_gas) || (brake_raw != 0);
+    }
+    violation |= brake_raw < 0;
   }
 
   // MK4 set-speed sync: only the AP_INCREASE_SPEED_COMMAND click (byte2 0x10, all else 0), only to the camera and

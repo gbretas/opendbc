@@ -18,7 +18,8 @@ from opendbc.safety.tests.common import away_round
 
 # GEAR_STALK_POSITION (0xC7 byte 1) as the lever sends it: each bit comes with its complement (route fa)
 STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
-
+# BRAKE_OR_GAS_REQ (0x143 byte 9)
+REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -38,6 +39,13 @@ class SafetyAngleParams:
   ANGLE_LIMITS = AngleSteeringLimitsVM(360,
                                        MAX_LATERAL_ACCEL=3.0 + 9.81 * 0.06,
                                        MAX_LATERAL_JERK=3.0 + 9.81 * 0.06)
+
+
+def acc_cmd_values(gas=0, brake=0, request=None):
+  # ACC_CMD as openpilot sends it: gas and brake each with its own BRAKE_OR_GAS_REQ, the camera's idle one otherwise
+  if request is None:
+    request = REQ_BRAKE if brake else REQ_GAS if gas else REQ_IDLE
+  return {"BRAKE_OR_GAS_REQ": request, "GAS_CMD": gas, "BRAKE_CMD": -brake}
 
 
 opendbc = "gwm_haval_h6_mk3_generated"
@@ -162,12 +170,27 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     return self.packer.make_can_msg_safety("STEER_CMD", 0, values)
 
   def _send_brake_msg(self, brake):
-    values = {"BRAKE_CMD": -brake, "GAS_CMD": 0}
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, values)
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(brake=brake))
 
   def _send_gas_msg(self, gas):
-    values = {"GAS_CMD": gas, "BRAKE_CMD": 0}
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, values)
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas=gas))
+
+  def test_never_gas_and_brake_together(self):
+    # 41 is the MK4's brake-released baseline (BRAKE_CMD -41), sent all along in gas mode
+    self.safety.set_controls_allowed(True)
+    for request in range(32):
+      for gas in (self.MIN_GAS, 0, 1, 100, self.MAX_GAS):
+        for brake in (-1, 0, 1, 41, 42, self.MAX_BRAKE, self.MAX_BRAKE + 1):
+          if brake < 0 or brake > self.MAX_BRAKE:
+            allowed = False
+          elif request == REQ_GAS:
+            allowed = brake <= 41
+          elif request == REQ_BRAKE:
+            allowed = gas == 0
+          else:
+            allowed = gas == 0 and brake == 0
+          msg = self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas, brake, request))
+          self.assertEqual(allowed, self._tx(msg), f"{request=} {gas=} {brake=}")
 
   def test_rx_hook(self):
     # speed
@@ -364,8 +387,8 @@ class TestGwmEngageModes(common.SafetyTestBase):
     self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
 
   def _acc_ok(self):
-    return self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, {"GAS_CMD": 100, "BRAKE_CMD": 0})) and \
-           self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, {"GAS_CMD": 0, "BRAKE_CMD": -10}))
+    return self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas=100))) and \
+           self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(brake=10)))
 
   def _gentle_pull(self):
     self._stalk(STALK_GENTLE)
@@ -509,7 +532,8 @@ class TestGwmSafetyId(unittest.TestCase):
   def test_safety_ids_are_unique_and_match_the_enum(self):
     # SAFETY_GWM 39 sits outside ALLOW_DEBUG while upstream adds new ids inside it: a merge could bring a second 39
     # without a conflict, and the registry would return the first match
-    decl = open(os.path.join(os.path.dirname(__file__), "..", "declarations.h")).read()
+    with open(os.path.join(os.path.dirname(__file__), "..", "declarations.h")) as f:
+      decl = f.read()
     ids = re.findall(r"^#define (SAFETY_[A-Z0-9_]+) (\d+)U", decl, re.MULTILINE)
     values = [int(v) for _, v in ids]
     self.assertEqual(len(values), len(set(values)), ids)
@@ -685,8 +709,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertTrue(self._tx(self._angle_cmd_msg(0, True)))
 
   def _acc_cmd_msg(self, gas=0, brake=0):
-    values = {"GAS_CMD": gas, "BRAKE_CMD": -brake}
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, values)
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas, brake))
 
   def test_active_long_blocked_while_brake(self):
     self.assertTrue(self.safety.get_controls_allowed())
