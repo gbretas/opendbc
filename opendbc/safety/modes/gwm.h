@@ -318,7 +318,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     violation = (msg->data[5] != 0x40U) || (msg->data[6] != 0U);
   }
 
-  // set speed up: only that bit, only to the camera and only while controls are allowed
+  // set speed up: only that bit, only to the camera and only while the ACC is engaged
   if (msg_matches(msg, GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS)) {
     bool up_click = msg->data[2] == 0x10U;
     for (uint32_t i = 0U; i < 8U; i++) {
@@ -326,7 +326,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
         up_click = up_click && (msg->data[i] == 0U);
       }
     }
-    violation = !up_click || !safety.controls_allowed;
+    violation = !up_click || !safety.controls_allowed || safety.gwm_flex_lat_only;
   }
 
   return !violation;

@@ -451,11 +451,11 @@ class TestGwmEngageModes(common.SafetyTestBase):
     return self._tx(self.packer.make_can_msg_safety("STEER_CMD", 0, values))
 
   def _acc_ok(self):
-    gas, brake, hold = (self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v)))
-                        for v in ({"gas": 100}, {"brake": 10}, {"brake": 40, "request": REQ_HOLD}))
-    self.assertEqual(gas, brake)
-    self.assertEqual(gas, hold)
-    return gas
+    sent = [self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v)))
+            for v in ({"gas": 100}, {"brake": 10}, {"brake": 40, "request": REQ_HOLD})]
+    sent.append(self._tx(self.packer.make_can_msg_safety("WHEEL_ACC_BUTTONS", 2, {"AP_INCREASE_SPEED_COMMAND": 1})))
+    self.assertEqual(1, len(set(sent)), sent)
+    return sent[0]
 
   def _gentle_pull(self):
     self._stalk(STALK_GENTLE)
