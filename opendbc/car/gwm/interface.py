@@ -27,6 +27,9 @@ MK4_GRAB_HOLD_FRAMES = 150    # ~1.5 s: keep treating the wheel as hands-on afte
 MK4_ANGLE_TRACK_ERR = 3.0     # deg; |steeringAngleDeg - desired angle| above this = wheel off the plan
 MK4_EPS_FAULT_FRAMES = 150    # 1.5 s; the spurious highway A_RX=2 episodes last ~1 s
 
+# GAS_PEDAL, GEAR_STALK: the MK4 safety mode depends on both and no MK3 sends them (3 public MK3 routes)
+MK4_ONLY_MSGS = frozenset({0xB5, 0xC7})
+
 
 def append_button_events(ret: structs.CarState, extra: list) -> None:
   """Append to ret.buttonEvents. capnp: assigning a list built from ret.buttonEvents' own elements zeroes them
@@ -170,6 +173,9 @@ class CarInterface(CarInterfaceBase):
     ret.steerAtStandstill = False
 
     if candidate == CAR.GWM_HAVAL_H6_MK4:
+      # The platform can be forced (FINGERPRINT env): never control a car without the messages only the MK4 has
+      ret.dashcamOnly = not docs and not MK4_ONLY_MSGS.issubset(fingerprint[0])
+
       # Angle-based steering: do NOT call configure_torque_tune — controlsd would
       # call update_live_torque_params on LatControlAngle which doesn't implement it.
       ret.steerControlType = SteerControlType.angle
