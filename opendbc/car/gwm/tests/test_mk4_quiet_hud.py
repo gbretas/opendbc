@@ -195,19 +195,26 @@ class TestMk4HudLkas(unittest.TestCase):
   def setUp(self):
     self.cc = CarController.__new__(CarController)
     self.cc.is_mk4 = True
+    self.cc.hud_steer = False
 
   def test_lkas_held_at_standstill_while_engaged(self):
+    self.assertTrue(self.cc.hud_steer_required(_cc(True, False, lat_active=True), _cs(MK4_HUD_STANDSTILL_SPEED - 0.1)))
     self.assertTrue(self.cc.hud_steer_required(_cc(True, False, lat_active=False), _cs(0.)))
+
+  def test_no_lkas_at_standstill_with_only_the_acc_engaged(self):
+    self.assertFalse(self.cc.hud_steer_required(_cc(True, True, lat_active=False), _cs(0.)))
 
   def test_lkas_follows_lat_active_when_moving(self):
     self.assertFalse(self.cc.hud_steer_required(_cc(True, False, lat_active=False), _cs(MK4_HUD_STANDSTILL_SPEED + 1.)))
     self.assertTrue(self.cc.hud_steer_required(_cc(True, False, lat_active=True), _cs(10.)))
 
   def test_lkas_off_when_disengaged(self):
+    self.cc.hud_steer_required(_cc(True, False, lat_active=True), _cs(0.))
     self.assertFalse(self.cc.hud_steer_required(_cc(False, False), _cs(0.)))
 
   def test_mk3_unchanged(self):
     self.cc.is_mk4 = False
+    self.assertTrue(self.cc.hud_steer_required(_cc(True, False, lat_active=True), _cs(0.)))
     self.assertFalse(self.cc.hud_steer_required(_cc(True, False, lat_active=False), _cs(0.)))
 
 

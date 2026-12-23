@@ -85,6 +85,7 @@ class CarController(CarControllerBase):
     self.start_frames = 0           # left with the pull-away gas on
 
     # cluster
+    self.hud_steer = False
     self.cancel_stock_acc = False   # openpilot disengaged and the camera's ACC is still on
     self.camera_holds = False       # the camera's ACC holds the car at a standstill: its CRUISE_STATE_2 is mostly "available" then
     self.enabled_prev = False
@@ -297,9 +298,9 @@ class CarController(CarControllerBase):
 
   def hud_steer_required(self, CC, CS) -> bool:
     # latActive drops at standstill while openpilot stays engaged
-    if self.is_mk4:
-      return bool(CC.latActive or (CC.enabled and CS.out.vEgo < MK4_HUD_STANDSTILL_SPEED))
-    return bool(CC.latActive)
+    stopped = self.is_mk4 and CC.enabled and CS.out.vEgo < MK4_HUD_STANDSTILL_SPEED
+    self.hud_steer = CC.latActive or (self.hud_steer and stopped)
+    return self.hud_steer
 
   def update(self, CC, CS, now_nanos):
     can_sends = []
