@@ -1274,7 +1274,7 @@ class CarSafetyTest(SafetyTest):
     off_raws, on_raws = {}, {}
     for sig in msg.sigs.values():
       off_raw, on_raw = sig.get_raw_value(bytes(off_msg.data)), sig.get_raw_value(bytes(on_msg.data))
-      if off_raw != on_raw and sig.type == SignalType.DEFAULT and sig.name != "COUNTER":
+      if off_raw != on_raw and sig.type == SignalType.DEFAULT and not sig.name.endswith("COUNTER"):
         off_raws[sig.name], on_raws[sig.name] = off_raw, on_raw
     self.assertTrue(off_raws, f"{msg.name}: msg_func writes no signal")
 

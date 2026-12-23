@@ -52,6 +52,7 @@ class LongSim:
            camera_request=REQ_IDLE, camera_speed=50, camera_acc=ACC_ACTIVE, pressure=0):
     self.frame += 1
     wheels = {f"{w}_WHEEL_SPEED": kph for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    wheels["REAR_COUNTER"] = self.packer.counters.get(0x13B, 0)
     frames = [self.packer.make_can_msg(name, 0, values) for name, values in (
       ("WHEEL_SPEEDS", wheels), ("BRAKE2", {"PEDAL_BRAKE_PRESSED": int(brake)}), ("GAS_PEDAL", {"GAS_PEDAL_USER": 20 * gas}),
       ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}), ("DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1}), ("BRAKE", {"BRAKE_PRESSURE": pressure}))]

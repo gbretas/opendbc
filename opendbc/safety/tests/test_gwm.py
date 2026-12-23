@@ -41,6 +41,11 @@ class SafetyAngleParams:
                                        MAX_LATERAL_JERK=3.0 + 9.81 * 0.06)
 
 
+def wheel_speeds(packer, kph):
+  # both blocks count together
+  return {f"{pos}_WHEEL_SPEED": kph for pos in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")} | {"REAR_COUNTER": packer.counters.get(0x13B, 0)}
+
+
 def acc_cmd_values(gas=0, brake=0, request=None, released=0):
   # ACC_CMD as openpilot sends it: gas and brake each with its own BRAKE_OR_GAS_REQ, the camera's idle one otherwise.
   # released: BRAKE_CMD while not braking, 0 on the MK3 and -41 on the MK4
@@ -113,6 +118,10 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
   SAFETY_MODEL = CarParams.SafetyModel.gwm
   SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL
 
+  def _rx_check_msg(self, addr, bus, values=None):
+    rear = {"REAR_COUNTER": self.packer.counters.get(addr, 0)} if addr == 0x13B else {}
+    return common.CarSafetyTest._rx_check_msg(self, addr, bus, rear | (values or {}))
+
   def _user_gas_msg(self, gas):
     values = {"GAS_POSITION": gas}
     return self.packer.make_can_msg_safety("CAR_OVERALL_SIGNALS2", 0, values)
@@ -122,8 +131,7 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     return self.packer.make_can_msg_safety("BRAKE2", 0, values)
 
   def _speed_msg(self, speed):
-    values = {f"{pos}_WHEEL_SPEED": speed * 1.0 for pos in ["FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT"]}
-    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, values)
+    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, wheel_speeds(self.packer, speed))
 
   def _pcm_status_msg(self, enable):
     values = {"AP_ENABLE_COMMAND": enable, "AP_CANCEL_COMMAND": not enable}
@@ -256,6 +264,15 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     msg = self._speed_msg(0)
     msg[0].data[0] = 0xFF
     self.assertFalse(self._rx(msg))
+    # the block of the rear wheels stops counting, its checksum still right
+    for _ in range(common.MAX_WRONG_COUNTERS):
+      self.assertTrue(self._rx(self._speed_msg(0)))
+    self.safety.set_controls_allowed(True)
+    values = wheel_speeds(self.packer, 0)
+    for i in range(12):
+      valid = i < common.MAX_WRONG_COUNTERS
+      self.assertEqual(valid, self._rx(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, values)), i)
+      self.assertEqual(valid, self.safety.get_controls_allowed(), i)
 
     # cruise
     self.assertTrue(self._rx(self._pcm_status_msg(0)))
@@ -355,8 +372,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     # moving or not, on the first pressed frame, and the release alone brings nothing back
     for speed in (0., 30.):
       with self.subTest(speed=speed):
-        self._rx(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, {f"{pos}_WHEEL_SPEED": speed for pos in
-                                                                     ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}))
+        self._rx(self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, wheel_speeds(self.packer, speed)))
         self._rx(self._gear_stalk_msg(False))
         self._rx(self._gear_stalk_msg(True))
         self.assertTrue(self.safety.get_controls_allowed())
@@ -467,8 +483,7 @@ class TestGwmEngageModes(common.SafetyTestBase):
     self._stalk()
 
   def _speed(self, speed):
-    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, {f"{p}_WHEEL_SPEED": speed * 3.6 for p in
-                                                               ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
+    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, wheel_speeds(self.packer, speed * 3.6))
 
   def _stalk(self, position=STALK_REST):
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position}))
@@ -682,8 +697,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
 
   def _speed_msg(self, speed):
     # wheel speed signal is kph (factor 0.05924739); tests pass m/s
-    values = {f"{pos}_WHEEL_SPEED": speed * 3.6 for pos in ["FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT"]}
-    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, values)
+    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, wheel_speeds(self.packer, speed * 3.6))
 
   def _angle_cmd_msg(self, angle: float, enabled: bool, increment_timer: bool = True, enable_byte: int | None = None, cfg: int | None = None):
     values = {"STEER_REQUEST": angle,
@@ -903,7 +917,6 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     # random stalk / brake / cancel / speed / gear sequences (any order, any stalk byte),
     # split into random card steps, into the panda and into openpilot (real CarInterface): openpilot's rules are
     # narrower, so it is never engaged with the panda's controls off or with ACC the panda blocks
-    wheels = ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")
     for seed in range(seeds):
       rng = random.Random(seed)
       hb_phase = rng.randrange(100)
@@ -911,7 +924,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
       model = GestureModel(flex)
       for _ in range(3):
         self._send(model, "DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1})
-        self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": 36. for w in wheels})
+        self._send(model, "WHEEL_SPEEDS", wheel_speeds(self.packer, 36.))
         self._send(model, "GEAR_STALK", {})
         model.end_step()
       for step in range(steps):
@@ -930,7 +943,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           elif kind == "gear":
             self._send(model, "DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": rng.choice((1, 1, 2))})
           else:
-            self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.)) for w in wheels})
+            self._send(model, "WHEEL_SPEEDS", wheel_speeds(self.packer, rng.choice((0., 1.4, 1.8, 1.9, 3.6, 36.))))
         model.end_step()
         # openpilot's heartbeat at pandad's 10 Hz, checked at the panda's 1 Hz tick (3 misses: 2-3 s). Not here, by design
         # (the mk4_stalk residue): a bad-CRC frame, or a pull held over that, drops the panda's controls but not openpilot's
@@ -995,7 +1008,7 @@ class TestGwmMk4TxSafety(common.SafetyTest):
   DBC = "gwm_haval_h6_mk4_generated"
   RX_QUALITY_FLAGS = common.CarSafetyTest.RX_QUALITY_FLAGS
   test_relay_malfunction = common.CarSafetyTest.test_relay_malfunction
-  _rx_check_msg = common.CarSafetyTest._rx_check_msg
+  _rx_check_msg = TestGwmSafety._rx_check_msg
   _rx_check_builders = common.CarSafetyTest._rx_check_builders
   _rx_invalid = common.CarSafetyTest._rx_invalid
   _raw_msg = common.CarSafetyTest._raw_msg

@@ -47,7 +47,12 @@ static uint32_t gwm_checked_block(const CANPacket_t *msg) {
 }
 
 static uint8_t gwm_get_counter(const CANPacket_t *msg) {
-  return msg->data[gwm_checked_block(msg) + 7U] & 0xFU;
+  uint8_t counter = msg->data[gwm_checked_block(msg) + 7U] & 0xFU;
+  // both blocks of the wheel speeds count together: with either one stopped, no counter follows
+  if ((msg->addr == GWM_SPEED) && ((msg->data[GWM_SPEED_REAR_BLOCK + 7U] & 0xFU) != counter)) {
+    counter = 0xFU;
+  }
+  return counter;
 }
 
 static uint32_t gwm_get_checksum(const CANPacket_t *msg) {

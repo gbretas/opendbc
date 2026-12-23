@@ -117,7 +117,8 @@ class TestMk4EndToEnd(unittest.TestCase):
       frames = [*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": brake}), ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": rng.choice(MK4_STALK_CODES)})]
       rng.shuffle(frames)
       for name, bus, values in frames:
-        addr, dat, _ = self.packer.make_can_msg(name, bus, {**values, "COUNTER": self.counters[(name, bus)] % 15} if name != "BRAKE2" else values)
+        counters = {"BRAKE2": (), "WHEEL_SPEEDS": ("COUNTER", "REAR_COUNTER")}.get(name, ("COUNTER",))
+        addr, dat, _ = self.packer.make_can_msg(name, bus, values | dict.fromkeys(counters, self.counters[(name, bus)] % 15))
         safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
       ret = self._update(*frames)
       for t, _ in self._events(ret):

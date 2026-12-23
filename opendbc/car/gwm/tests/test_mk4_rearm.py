@@ -89,6 +89,7 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
     self.wheel = self.PLAN
     self.drift = 0.1  # deg per 20 ms toward 0 while nothing steers
     self.refusing, self.for_good, self.idle = False, False, 0
+    self.kph = 60.
     self.sent: list[tuple[bool, float, float]] = []  # (request, angle, wheel) per STEER_CMD
     self.ret = structs.CarState()
     self.step(lat=False)
@@ -104,7 +105,7 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
     return [r for r, _, _ in self.sent]
 
   def step(self, n=1, tq=0., brake=0, up=0, lat=True, plan=None):
-    """n card steps (100 Hz) at 60 kph. The panda drops controls on the brake or UP by itself; lat is CC.latActive."""
+    """n card steps (100 Hz) at self.kph. The panda drops controls on the brake or UP by itself; lat is CC.latActive."""
     for _ in range(n):
       self.t += 10_000_000
       c = (self.t // 10_000_000) % 15
@@ -112,7 +113,7 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
       frames = [self.packer.make_can_msg(name, 0, values) for name, values in (
         ("RX_STEER_RELATED", {"A_RX_STEER_REQUESTED": 1 if self.sent and self.sent[-1][0] and not self.refusing else 2, "B_RX_DRIVER_TORQUE": tq}),
         ("STEER_AND_AP_STALK", {"STEERING_ANGLE": abs(angle), "STEERING_DIRECTION": int(angle < 0), "COUNTER": c}),
-        ("WHEEL_SPEEDS", {**{f"{w}_WHEEL_SPEED": 60. for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}, "COUNTER": c}),
+        ("WHEEL_SPEEDS", {**{f"{w}_WHEEL_SPEED": self.kph for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}, "COUNTER": c, "REAR_COUNTER": c}),
         ("BRAKE2", {"PEDAL_BRAKE_PRESSED": brake}),
         ("GEAR_STALK", {"GEAR_STALK_POSITION": 0x2D if up else 0x0F}),
       )]
