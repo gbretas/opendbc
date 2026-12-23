@@ -202,6 +202,6 @@ VAL_ 367 BSM_LEFT 0 "clear" 1 "car_present" 3 "car_present_blinker_active";
 VAL_ 545 DRIVE_MODE_GEAR_CMD 0 "P" 5 "D" 6 "N" 7 "R";
 VAL_ 545 DRIVE_MODE_GEAR_REAL 0 "P" 1 "D" 2 "N" 3 "R";
 VAL_ 573 LKAS_STATE 2 "require_hands_on_steer" 3 "drift_out_left" 4 "drift_out_right" 5 "active";
-VAL_ 683 CRUISE_STATE_2 0 "fault" 1 "inactive" 2 "available" 3 "active" 5 "engaging";
+VAL_ 683 CRUISE_STATE_2 0 "fault" 1 "inactive" 2 "available" 3 "active" 5 "driver on the gas";
 VAL_ 683 CAR_DISTANCE_SELECTION 0 "none" 1 "closest" 2 "near" 3 "far" 4 "farthest";
 VAL_ 726 REGEN_LEVEL 8 "normal" 16 "low" 24 "heavy";

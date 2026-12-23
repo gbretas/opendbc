@@ -12,6 +12,7 @@ from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.carstate import MK4_CRUISE_LONG_PRESS
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
 from opendbc.car.gwm.values import CAR
+from opendbc.safety.tests.libsafety import libsafety_py
 
 BT = structs.CarState.ButtonEvent.Type
 # GEAR_STALK_POSITION as the lever sends it (each bit with its complement): the detent is exactly 0x5A
@@ -603,6 +604,36 @@ class TestMk4EndToEnd(unittest.TestCase):
       self.assertFalse(ret.steerFaultTemporary)
       self._apply(lat_active=True)
       self.assertFalse(cast(CarController, self.CI.CC).lat_active_out)
+
+  def test_the_cameras_acc_ends_with_openpilot(self):
+    # a light stalk UP reaches openpilot only: cancel the camera's ACC too, until it is off
+    panda = libsafety_py.libsafety
+    for alpha_long in (True, False):
+      for on in (3, 5):
+        with self.subTest(alpha_long=alpha_long, on=on):
+          self._ci(alpha_long)
+          panda.set_safety_hooks(structs.CarParams.SafetyModel.gwm, self.CI.CP.safetyConfigs[-1].safetyParam)
+          panda.init_tests()
+
+          def cancels(state, enabled, steps=5):
+            sent = []
+            for _ in range(steps):
+              self._update(("ACC", 2, {"CRUISE_STATE_2": state}), ("STEER_AND_AP_STALK", 0, {"STEERING_ANGLE": 12.3}))
+              for addr, dat, bus in self._apply(enabled=enabled):
+                if addr == 0xA1:
+                  self.assertTrue(panda.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)))
+                  sent.append((bus, dat[5] >> 6 & 1, dat[7] & 0xF))
+            return sent
+
+          self.assertEqual([], cancels(on, False))  # the driver's own ACC, openpilot never on
+          self.assertEqual([], cancels(on, True))
+          stalk = self.counters[("STEER_AND_AP_STALK", 0)]
+          self.assertEqual([(2, 1, (stalk + i + 1) % 15) for i in range(5)], cancels(on, False))
+          self.assertEqual([], cancels(2, False))
+          self.assertEqual([], cancels(on, False))  # on again by the driver
+          cancels(on, True)
+          self.assertEqual(5, len(cancels(on, False)))
+          self.assertEqual([], cancels(on, True))  # engaged again
 
 
 if __name__ == "__main__":

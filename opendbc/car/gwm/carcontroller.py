@@ -33,6 +33,7 @@ MK4_HANDS_ON_ANGLE_GAIN = 8    # extra spoofed torque per deg of |apply_angle| (
 # MK4 lat_active (driver override hold, wheel handed back near center): see mk4_lat_latch.py
 # MK4 HUD: below this speed controlsd drops latActive (standstill), but the LKAS icon stays on while engaged.
 MK4_HUD_STANDSTILL_SPEED = 0.5  # m/s (controlsd standstill gate is 0.3)
+MK4_ACC_ON = (3, 5)  # the camera's CRUISE_STATE_2: active, driver on the gas
 # The camera's own set speed (0x2AB b22) moves 5 km/h per wheel scroll click (route 1e8: 50->55->60->65; off-grid values go
 # to the next multiple of 5). When openpilot raises its set speed on its own (gas-pedal release), inject UP clicks (0x254, one
 # frame each, as a real click) to the camera until it catches up.
@@ -95,6 +96,7 @@ class CarController(CarControllerBase):
     self.hold_brake = 0.           # MK4: standstill hold, brake counts (0 while not holding)
     self.start_request_frames = 0  # MK4: frames openpilot has asked to pull away
     self.start_frames = 0          # MK4: frames left keeping the pull-away gas on
+    self.cancel_stock_acc = False    # MK4: openpilot disengaged and the camera's ACC is still on
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
@@ -351,7 +353,12 @@ class CarController(CarControllerBase):
       lat_active = self.lat_latch.update(CC.latActive, CS.out.steeringTorque, CS.out.steeringAngleDeg,
                                          actuators.steeringAngleDeg, CS.out.vEgoRaw * CV.MS_TO_KPH, self.lane_change_dir(CC, CS))
 
-      camera_deactivated = CS.acc_stock_raw is not None and (CS.acc_stock_raw[18] & 0x38) == 0x08
+      # The same pull engages the camera's ACC, but a light stalk UP ends only openpilot: end both, or the camera would drive on
+      # by itself without openpilot longitudinal, and with it as soon as the comma is off.
+      acc_state = 0 if CS.acc_stock_raw is None else (CS.acc_stock_raw[18] >> 3) & 0x7
+      self.cancel_stock_acc = acc_state in MK4_ACC_ON and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc)
+
+      camera_deactivated = acc_state == 1
       camera_exit_flag = CS.acc_stock_raw is not None and bool(CS.acc_stock_raw[17] & 0x04)
       self.update_quiet_cancel(CC, CS.out.gasPressed, camera_deactivated, camera_exit_flag)
     else:
@@ -360,7 +367,7 @@ class CarController(CarControllerBase):
     if self.is_mk4:
       lat_active = self.rearm_eps(CC, CS, lat_active)
 
-    if CC.cruiseControl.cancel:
+    if CC.cruiseControl.cancel or self.cancel_stock_acc:
       can_sends.append(gwmcan.create_cancel_command(self.packer, self.CAN, CS.steer_and_ap_stalk_msg))
 
     if self.CP.steerControlType == SteerControlType.angle:
