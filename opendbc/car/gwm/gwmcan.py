@@ -1,5 +1,6 @@
 import numpy as np
 from opendbc.car import CanBusBase
+from opendbc.car.crc import CRC8J1850
 
 
 class CanBus(CanBusBase):
@@ -32,8 +33,7 @@ def next_counter(counter) -> int:
   return (int(counter) + 1) % 15
 
 
-# EPS_LKAS_ANGLE_CFG (byte 22), 0 to 100 %. The camera raises it over 0.5 s when it starts to steer; so does openpilot
-# (docs/mk4_lat_latch.md, "Authority byte").
+# EPS_LKAS_ANGLE_CFG (byte 22), 0 to 100 %. The camera raises it over 0.5 s when it starts to steer; so does openpilot.
 MK4_STEER_CFG_ZERO = 0x81
 MK4_STEER_CFG_FULL = 0xE5
 MK4_STEER_CFG_RAMP_STEP = 4  # per 20 ms frame
@@ -193,21 +193,16 @@ def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torqu
 
 
 def create_wheel_touch_mk4(CAN: CanBus, eps_stock_raw: bytes, spoof_torque: int):
-  """MK4 hands-on keepalive. Re-transmit the EPS RX_STEER_RELATED (0x147) frame to the CAMERA bus with a
-  spoofed driver torque, so the stock ADAS never enters its hands-off "hold the wheel" warning + safe-stop
-  escalation (msg 683 byte5) and never limps the EPS mid-drive. comma's driver-monitoring camera is the real
-  attention monitor (standard openpilot practice). The MK3 torque path does the equivalent via
-  create_wheel_touch; MK4 uses the angle path and the MK4 DBC models only part of the 64-byte 0x147 frame, so
-  we patch the RAW bytes and leave the unmodeled sub-blocks intact:
-    B_RX_DRIVER_TORQUE = ((byte9 & 0x7F) << 4) | (byte10 >> 4), 11-bit signed  (verified vs CANParser)
-    B_CRC_X61 (byte8)  = crc over bytes[9:16]  (same as create_wheel_touch)
-  Only bytes 8/9/10 change. Sent to the camera bus only -- openpilot still reads the REAL driver torque from the
-  main bus (0x147 there is untouched), so its override / steeringPressed logic is unaffected."""
+  """MK4: the EPS's RX_STEER_RELATED (0x147) for the camera, with our driver torque: hands off, the camera warns and then makes
+  the EPS give up. openpilot's driver monitoring replaces it.
+
+    bytes 9-10  B_RX_DRIVER_TORQUE, 11 bits, signed
+    byte 8      CRC of the 7 bytes that follow"""
   b = bytearray(eps_stock_raw)
-  r = int(spoof_torque) & 0x7FF                       # 11-bit two's complement
-  b[9] = (b[9] & 0x80) | ((r >> 4) & 0x7F)            # preserve bit79 (B_BYPASSME_1)
-  b[10] = (b[10] & 0x0F) | ((r & 0x0F) << 4)          # preserve low nibble
-  b[8] = checksum(bytes(b[9:16]), 0x61)               # recompute B-half CRC over the patched bytes
+  torque_raw = spoof_torque & 0x7FF
+  b[9] = (b[9] & 0x80) | (torque_raw >> 4)
+  b[10] = (b[10] & 0x0F) | ((torque_raw & 0x0F) << 4)
+  b[8] = checksum(b[9:16], 0x61)
   return 0x147, bytes(b), CAN.camera
 
 
@@ -298,10 +293,7 @@ def create_acc_cluster_mk4(CAN: CanBus, acc_stock_raw: bytes, active: bool = Fal
 def checksum(data, xor_output):
   crc = 0
   for byte in data:
-    crc ^= byte
-    for _ in range(8):
-      crc = ((crc << 1) ^ 0x1D) if (crc & 0x80) else (crc << 1)
-      crc &= 0xFF
+    crc = CRC8J1850[crc ^ byte]
   return crc ^ xor_output
 
 
