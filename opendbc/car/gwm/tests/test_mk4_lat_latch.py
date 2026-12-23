@@ -38,13 +38,11 @@ class TestMk4LatLatch(unittest.TestCase):
       out += self.run_frames(40, tq=150, rate=50.) + self.run_frames(150, tq=40, rate=50.)
     out += self.run_frames(250, tq=20, rate=-100.)  # unwind on caster torque, past the 1 s hold
     self.assertFalse(any(out))
-    self.assertTrue(self.L.return_wait)  # gwmLatState wheelReturning
     # back near center and still: openpilot steers again
     self.wheel = 10.
     out = self.run_frames(30)
     self.assertFalse(out[0])
     self.assertTrue(out[-1])
-    self.assertFalse(self.L.return_wait)
 
   def test_hold_refreshes_while_the_driver_keeps_pushing(self):
     self.grab()

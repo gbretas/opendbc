@@ -67,9 +67,6 @@ class CarInterface(CarInterfaceBase):
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       if can_packets and not isinstance(can_packets[0], (list, tuple)):  # a single packet, as the CANParser takes it
         can_packets = [can_packets]
-      # the CANParser reads a frame of any length, the panda only one of the DBC's
-      sizes = {(cp.bus, addr): cp.dbc.addr_to_msg[addr].size for cp in self.can_parsers.values() for addr in cp.addresses}
-      can_packets = [(t, [m for m in msgs if sizes.get((m[2], m[0]), len(m[1])) == len(m[1])]) for t, msgs in can_packets]
       CS = cast(CarState, self.CS)
       # the panda blocks these: the carcontroller patches the raw frames and sends each once
       raws: dict[tuple[int, int], list[bytes]] = {(0, 0x147): [], (2, 0x12B): [], (2, 0x143): [], (2, 0x2AB): [], (2, 0x23D): []}
@@ -130,8 +127,6 @@ class CarInterface(CarInterfaceBase):
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.gwm)]
 
-    ret.dashcamOnly = False
-
     ret.steerActuatorDelay = 0.3
     ret.steerLimitTimer = 0.4
     ret.steerAtStandstill = False
@@ -147,7 +142,7 @@ class CarInterface(CarInterfaceBase):
       ret.pcmCruise = False
       ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.MK4.value
     else:
-      ret.steerControlType = structs.CarParams.SteerControlType.torque
+      ret.steerControlType = SteerControlType.torque
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
 
     ret.radarUnavailable = True

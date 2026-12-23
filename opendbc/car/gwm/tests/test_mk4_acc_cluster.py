@@ -41,9 +41,9 @@ class TestMk4AccCluster(unittest.TestCase):
   def _step(self, enabled, long_active, gas=False, n=1, set_speed_kph=None):
     for _ in range(n):
       CC = _cc(enabled, long_active, set_speed_kph)
-      self.cc.update_quiet_cancel(CC, gas)
-      args = self.cc.acc_cluster_args(CC)
-    return gwmcan.create_acc_cluster_mk4(self.CAN, _raw(), **args)[1]
+      self.cc.update_quiet_cancel(CC, gas, False, False)
+    return gwmcan.create_acc_cluster_mk4(self.CAN, _raw(), CC.longActive or self.cc.acc_gas_override, self.cc.cancel_demote_frames > 0,
+                                         self.cc.exit_chime_frames > 0, self.cc.set_speed_kph(CC))[1]
 
   def test_engaged_passes_the_camera_frame_through(self):
     # 0x2AB carries a MAC (b56..63): with openpilot's set speed already in it, or none to show, the frame is the camera's own

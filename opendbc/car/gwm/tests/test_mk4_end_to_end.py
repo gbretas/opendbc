@@ -227,31 +227,12 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((*car, ("GEAR_STALK", 0, DETENT), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})))
 
   def _raw(self, *frames):
-    """One card step of raw (address, bytes, bus) frames, for ones the packer cannot make (wrong length, bad CRC)."""
+    """One card step of raw (address, bytes, bus) frames, for ones the packer cannot make (bad CRC)."""
     self.t += 10_000_000
     return self.CI.update([(self.t, list(frames))])
 
   def _packed(self, name, values):
     return self.packer.make_can_msg(name, 0, values)
-
-  def test_a_frame_of_the_wrong_length_is_ignored(self):
-    # the panda ignores a frame of another length than the DBC's, so carstate must too
-    # (the CANParser reads it): a short or long 0xC7 with the detent bits engages nothing, one with UP cancels nothing
-    car = self._moving_in_d()
-    self._update(*car)
-    for length in (4, 16):
-      for bits in (0x50, 0x20):  # DOWN + FURTHER, UP (byte 1)
-        frames = [self.packer.make_can_msg(name, bus, values) for name, bus, values in car]
-        stalk = bytes([0, bits]) + bytes(length - 2)
-        ret = self._raw(*frames, (0xC7, stalk, 0))
-        self.assertEqual([], [e for e in self._events(ret) if e[0] in (BT.setCruise, BT.lkas, BT.cancel)], (length, bits))
-    # a short 0xA1 with the cancel bit cancels nothing; a short 0x120 / 0xB5 releasing the pedal does not release it
-    cancel = self._packed("STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": 1})[1]
-    self.assertFalse(any(t == BT.cancel for t, _ in self._events(self._raw((0xA1, cancel[:4], 0)))))
-    self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 20}))
-    ret = self._raw((0x120, bytes(8), 0), (0xB5, bytes(8), 0))
-    self.assertTrue(ret.brakePressed)
-    self.assertTrue(ret.gasPressed)
 
   def _stopped_in_d(self):
     stopped = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 0. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}),
@@ -260,18 +241,18 @@ class TestMk4EndToEnd(unittest.TestCase):
       self._update(*stopped, ("GEAR_STALK", 0, REST))
     return stopped
 
-  def test_a_speed_frame_of_the_wrong_length_or_crc_does_not_make_the_car_move(self):
-    # the panda drops a 0x13B of another length or with a bad CRC; carstate must not read it as moving
+  def test_a_speed_frame_with_a_bad_crc_does_not_make_the_car_move(self):
+    # the panda drops it; carstate must not read it as moving
     self._stopped_in_d()
     moving = self._packed("WHEEL_SPEEDS", {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
     detent = self._packed("GEAR_STALK", DETENT)
-    for bad in ((moving[0], moving[1][:8], 0), (moving[0], bytes([moving[1][0] ^ 1]) + moving[1][1:], 0)):
-      events = []
-      for stalk in (detent, self._packed("GEAR_STALK", REST)):
-        ret = self._raw(bad, stalk)
-        self.assertEqual(0., ret.vEgoRaw)
-        events += self._events(ret)
-      self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+    bad = (moving[0], bytes([moving[1][0] ^ 1]) + moving[1][1:], 0)
+    events = []
+    for stalk in (detent, self._packed("GEAR_STALK", REST)):
+      ret = self._raw(bad, stalk)
+      self.assertEqual(0., ret.vEgoRaw)
+      events += self._events(ret)
+    self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   @staticmethod
   def _wheels(front, rear=None):

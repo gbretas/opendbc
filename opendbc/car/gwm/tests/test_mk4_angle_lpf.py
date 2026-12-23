@@ -45,9 +45,8 @@ class TestMk4AngleCommandAntiWindup(unittest.TestCase):
     self.cc.apply_angle_last, self.cc.angle_lpf = 0.0, 0.0
 
   def _step(self, target, wheel, obeying, kph=5.0):
-    CS = SimpleNamespace(out=SimpleNamespace(vEgoRaw=kph / 3.6, steeringAngleDeg=wheel),
-                         eps_stock_values={"A_RX_STEER_REQUESTED": 1 if obeying else 2})
-    a = self.cc.angle_command(target, CS, True)
+    CS = SimpleNamespace(out=SimpleNamespace(vEgoRaw=kph / 3.6, steeringAngleDeg=wheel))
+    a = self.cc.angle_command(target, CS, True, obeying)
     self.cc.apply_angle_last = a
     return a
 

@@ -3,7 +3,7 @@ import unittest
 from opendbc.car import structs
 from opendbc.car.gwm.carstate import CarState
 from opendbc.car.gwm.mk4_stalk import MK4_STALK_HOLD_FRAMES, Mk4StalkGestures
-from opendbc.car.gwm.values import GwmSafetyFlags
+from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 
 # GEAR_STALK_POSITION as the lever sends it
 GENTLE, DETENT, REST, UP, FURTHER_UP = 0x4B, 0x5A, 0x0F, 0x2D, 0x3C
@@ -197,7 +197,8 @@ class TestMk4ButtonEnable(unittest.TestCase):
 
   def _cs(self, flex=False):
     obj = CarState.__new__(CarState)
-    obj.CP = structs.CarParams(pcmCruise=False, safetyConfigs=[{"safetyParam": GwmSafetyFlags.FLEX_ENGAGE.value if flex else 0}])
+    obj.CP = structs.CarParams(carFingerprint=CAR.GWM_HAVAL_H6_MK4, pcmCruise=False,
+                               safetyConfigs=[{"safetyParam": GwmSafetyFlags.FLEX_ENGAGE.value if flex else 0}])
     return obj
 
   def _be(self, typ, pressed):

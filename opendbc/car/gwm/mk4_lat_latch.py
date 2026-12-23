@@ -1,7 +1,7 @@
 """When the MK4 leaves the wheel to the driver, and when it takes it back.
 
 The EPS holds the commanded angle and has no torque limit, so it fights a driver who turns the wheel. This only ever drops
-the steering request: engagement and the panda are unchanged. The data behind the numbers is in docs/mk4_lat_latch.md.
+the steering request: engagement and the panda are unchanged.
 """
 from collections import deque
 
@@ -37,7 +37,6 @@ class Mk4LatLatch:
     self.override_active = False
     self.override_counter = 0
     self.override_hold = 0
-    self.return_wait = False  # hold over, waiting for the wheel near center
     self.angles: deque[float] = deque(maxlen=MK4_LAT_RATE_FRAMES + 1)
 
   def update(self, lat_request: bool, driver_torque: float, wheel_deg: float, cmd_deg: float, v_kph: float,
@@ -56,7 +55,6 @@ class Mk4LatLatch:
     else:
       self.override_counter = max(0, self.override_counter - 1)
 
-    self.return_wait = False
     if self.override_active:
       if tq > OVERRIDE_TORQUE:
         self.override_hold = OVERRIDE_HOLD_FRAMES
@@ -67,10 +65,7 @@ class Mk4LatLatch:
         self.override_hold = max(self.override_hold, MK4_LAT_ACTIVE_HAND_FRAMES)
       self.override_hold = max(0, self.override_hold - 1)
       if self.override_counter <= 0 and self.override_hold <= 0:
-        if abs(wheel_deg) <= MK4_LAT_RETURN_DEG and abs(rate) <= MK4_LAT_RETURN_RATE:
-          self.override_active = False
-        else:
-          self.return_wait = True
+        self.override_active = abs(wheel_deg) > MK4_LAT_RETURN_DEG or abs(rate) > MK4_LAT_RETURN_RATE
     elif self.override_counter >= OVERRIDE_FRAMES:
       self.override_active = True
       self.override_hold = OVERRIDE_HOLD_FRAMES

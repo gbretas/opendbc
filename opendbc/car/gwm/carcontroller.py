@@ -11,8 +11,6 @@ from opendbc.car.gwm.mk4_lat_latch import MK4_LAT_ACTIVE_HAND_TORQUE, Mk4LatLatc
 from opendbc.car.gwm.mk4_rearm import Mk4EpsRearm
 from opendbc.car.gwm.values import CarControllerParams, CAR
 
-SteerControlType = structs.CarParams.SteerControlType
-
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 MAX_USER_TORQUE = 100  # 1.0 Nm
@@ -38,7 +36,7 @@ MK4_ANGLE_LPF_DT = 0.02  # s
 
 def mk4_angle_lpf(prev: float, target: float, v_kph: float) -> float:
   """One step of the low-pass on the requested angle"""
-  tau = float(np.interp(v_kph, CarControllerParams.MK4_ANGLE_LPF_V, CarControllerParams.MK4_ANGLE_LPF_TAU))
+  tau = np.interp(v_kph, CarControllerParams.MK4_ANGLE_LPF_V, CarControllerParams.MK4_ANGLE_LPF_TAU)
   return prev + MK4_ANGLE_LPF_DT / (tau + MK4_ANGLE_LPF_DT) * (target - prev)
 
 
@@ -104,7 +102,7 @@ class CarController(CarControllerBase):
     self.speed_sync_last_op: int | None = None
     self.speed_sync_gas_recent = 0  # left in which a raise counts as the gas pedal's
 
-  def update_quiet_cancel(self, CC, gas_pressed: bool, camera_deactivated: bool = False, camera_exit_flag: bool = False):
+  def update_quiet_cancel(self, CC, gas_pressed: bool, camera_deactivated: bool, camera_exit_flag: bool) -> None:
     # The cluster chimes when the camera's ACC goes from on (0x1a) to deactivated (0x0a) and sounds a take-over alarm when it
     # sees 0x0a right after a session: show "available" (0x12) instead when the ACC ends. The gas override is silent and
     # follows the camera.
@@ -150,25 +148,6 @@ class CarController(CarControllerBase):
     kph = int(round(float(CC.hudControl.setSpeed) * CV.MS_TO_KPH)) if CC.hudControl.speedVisible else 0
     return kph if 0 < kph < 200 else None
 
-  def acc_cluster_args(self, CC) -> dict:
-    """Arguments for create_acc_cluster_mk4: ICC with openpilot's set speed while ACC is engaged, gas override included;
-    otherwise the ICC icon hidden and the quiet-cancel masks."""
-    return dict(
-      active=bool(CC.longActive or self.acc_gas_override),
-      cancel_demote=self.cancel_demote_frames > 0,
-      hide_exit_chime=self.exit_chime_frames > 0,
-      set_speed_kph=self.set_speed_kph(CC),
-    )
-
-  # why steering is held off, for the UI
-  @property
-  def override_active(self) -> bool:
-    return self.lat_latch.override_active
-
-  @property
-  def return_wait(self) -> bool:
-    return self.lat_latch.return_wait
-
   @staticmethod
   def lane_change_dir(CC, CS) -> int:
     """+1 / -1 while a lane change is on toward the driver's blinker, with that blind spot clear, else 0 (MK4_LAT_LC_GRAB).
@@ -181,46 +160,32 @@ class CarController(CarControllerBase):
       return -1
     return 0
 
-  def angle_command(self, target_angle: float, CS, lat_active: bool) -> float:
+  def angle_command(self, target_angle: float, CS, lat_active: bool, eps_obeying: bool) -> float:
     """Low-pass, clamp around the measured wheel, then the rate limits. The clamp comes first: after them, a fast wheel would move
     the command by more in a frame than the panda allows. The low-pass restarts from the final command, so that it does not
     keep integrating a target the clamp holds off."""
-    if self.is_mk4:
-      # start from the wheel on every engage
-      self.angle_lpf = (mk4_angle_lpf(self.angle_lpf, target_angle, float(CS.out.vEgoRaw) * CV.MS_TO_KPH)
-                        if lat_active else float(CS.out.steeringAngleDeg))
-      target_angle = self.angle_lpf
-    # no windup past a wheel that is not following, less so when the EPS says that it is not obeying
-    if self.is_mk4 and lat_active:
-      eps_obeying = int(CS.eps_stock_values.get("A_RX_STEER_REQUESTED", 1)) == 1
-      err_max = (CarControllerParams.MK4_ANGLE_ERROR_MAX if eps_obeying
-                 else CarControllerParams.MK4_ANGLE_ERROR_MAX_NOT_OBEYING)
-      target_angle = float(np.clip(target_angle,
-                                   CS.out.steeringAngleDeg - err_max,
-                                   CS.out.steeringAngleDeg + err_max))
-    apply_angle = apply_steer_angle_limits_vm(target_angle, self.apply_angle_last,
-                                              CS.out.vEgoRaw, CS.out.steeringAngleDeg, lat_active,
-                                              CarControllerParams, self.VM)
-    # a lower rate at low speed, where the vehicle model's limits are wide and the wheel hunts
-    if self.is_mk4 and lat_active:
-      v_kph = float(CS.out.vEgoRaw) * CV.MS_TO_KPH
-      max_rate = float(np.interp(
-        v_kph,
-        [CarControllerParams.MK4_ANGLE_RATE_V_LO, CarControllerParams.MK4_ANGLE_RATE_V_HI],
-        [CarControllerParams.MK4_ANGLE_RATE_LOW, CarControllerParams.MK4_ANGLE_RATE_HIGH],
-      ))
-      apply_angle = float(np.clip(apply_angle,
-                                  self.apply_angle_last - max_rate,
-                                  self.apply_angle_last + max_rate))
-    if self.is_mk4 and lat_active:
-      self.angle_lpf = apply_angle
+    P = CarControllerParams
+    v_kph = CS.out.vEgoRaw * CV.MS_TO_KPH
+    if lat_active:
+      # no windup past a wheel that is not following, less so when the EPS says that it is not obeying
+      err_max = P.MK4_ANGLE_ERROR_MAX if eps_obeying else P.MK4_ANGLE_ERROR_MAX_NOT_OBEYING
+      target_angle = float(np.clip(mk4_angle_lpf(self.angle_lpf, target_angle, v_kph),
+                                   CS.out.steeringAngleDeg - err_max, CS.out.steeringAngleDeg + err_max))
+    apply_angle = apply_steer_angle_limits_vm(target_angle, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
+                                              lat_active, P, self.VM)
+    if lat_active:
+      # a lower rate at low speed, where the vehicle model's limits are wide and the wheel hunts
+      max_rate = np.interp(v_kph, [P.MK4_ANGLE_RATE_V_LO, P.MK4_ANGLE_RATE_V_HI], [P.MK4_ANGLE_RATE_LOW, P.MK4_ANGLE_RATE_HIGH])
+      apply_angle = float(np.clip(apply_angle, self.apply_angle_last - max_rate, self.apply_angle_last + max_rate))
+    # start from the wheel on every engage
+    self.angle_lpf = apply_angle if lat_active else CS.out.steeringAngleDeg
     return apply_angle
 
-  def rearm_eps(self, CC, CS, lat_active: bool) -> bool:
+  def rearm_eps(self, CC, CS, lat_active: bool, eps_obeying: bool) -> bool:
     """lat_active, or False while the re-arm holds the request off."""
     # CC.latActive is a few frames late on the brake and on a stalk UP
     driver_active = abs(CS.out.steeringTorque) > MK4_LAT_ACTIVE_HAND_TORQUE or CS.out.brakePressed or bool(CS.prev_cancel)
-    return self.eps_rearm.update(CC.latActive, lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1, driver_active)
+    return self.eps_rearm.update(CC.latActive, lat_active, eps_obeying, driver_active)
 
   def update_steer_cfg(self, lat_active: bool, eps_obeying: bool) -> None:
     """Ramp of the authority byte, as the camera does: MK4_STEER_CFG_ZERO until the EPS obeys, then up to MK4_STEER_CFG_FULL. Once
@@ -315,33 +280,33 @@ class CarController(CarControllerBase):
 
       # The same pull engages the camera's ACC, but a light stalk UP ends only openpilot: end both, or the camera would drive on
       # by itself without openpilot longitudinal, and with it as soon as the comma is off.
-      acc_state = 0 if CS.acc_stock_raw is None else (CS.acc_stock_raw[18] >> 3) & 0x7
+      acc_state = (CS.acc_stock_raw[18] >> 3) & 0x7 if CS.acc_stock_raw is not None else 0
       if CS.acc_cmd_stock_raws:
         self.camera_holds = CS.acc_cmd_stock_raws[-1][9] & 0x1F == gwmcan.REQ_HOLD
       stock_acc_on = acc_state in MK4_ACC_ON or self.camera_holds
       self.cancel_stock_acc = stock_acc_on and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc)
 
-      camera_deactivated = acc_state == 1
       camera_exit_flag = CS.acc_stock_raw is not None and bool(CS.acc_stock_raw[17] & 0x04)
-      self.update_quiet_cancel(CC, CS.out.gasPressed, camera_deactivated, camera_exit_flag)
+      self.update_quiet_cancel(CC, CS.out.gasPressed, acc_state == 1, camera_exit_flag)
     else:
       lat_active = CC.latActive and abs(CS.out.steeringTorque) < MAX_USER_TORQUE
     self.lat_active_out = lat_active
     if self.is_mk4:
-      lat_active = self.rearm_eps(CC, CS, lat_active)
+      eps_obeying = CS.eps_stock_values["A_RX_STEER_REQUESTED"] == 1
+      lat_active = self.rearm_eps(CC, CS, lat_active, eps_obeying)
 
     if CC.cruiseControl.cancel or self.cancel_stock_acc:
       can_sends.append(gwmcan.create_cancel_command(self.packer, self.CAN, CS.steer_and_ap_stalk_msg))
 
-    if self.CP.steerControlType == SteerControlType.angle:
-      # MK4: one STEER_CMD out per camera STEER_CMD in. The counter follows the camera's, and the EPS drops the request when
+    if self.is_mk4:
+      # one STEER_CMD out per camera STEER_CMD in. The counter follows the camera's, and the EPS drops the request when
       # it repeats or jumps; the camera's 50 Hz drifts against this 100 Hz loop, so a send on every second loop did both in bursts.
       if CS.steer_cmd_stock_raws:
         # the controller's wheel angle straight through, then lateral jerk + accel limits via the vehicle model. The helper
         # holds the current wheel angle when not lat_active, giving a bumpless hand-back on driver override.
-        apply_angle = self.angle_command(actuators.steeringAngleDeg, CS, lat_active)
+        apply_angle = self.angle_command(actuators.steeringAngleDeg, CS, lat_active, eps_obeying)
         for stock_raw in CS.steer_cmd_stock_raws:
-          self.update_steer_cfg(lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1)
+          self.update_steer_cfg(lat_active, eps_obeying)
           can_sends.append(gwmcan.create_steer_command_angle(self.CAN, stock_raw, apply_angle, lat_active, self.steer_cfg))
         self.apply_angle_last = apply_angle
 
@@ -396,13 +361,8 @@ class CarController(CarControllerBase):
         self.accel = CarControllerParams.ACCEL_MIN * self.hold_brake / (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
       elif self.start_frames > 0:
         self.accel = max(self.accel, CarControllerParams.MK4_START_ACCEL)
-      if self.accel < 0:
-        accel = - abs(self.accel / CarControllerParams.ACCEL_MIN)
-      else:
-        accel = self.accel / CarControllerParams.ACCEL_MAX
+      accel = self.accel / (CarControllerParams.ACCEL_MAX if self.accel >= 0 else -CarControllerParams.ACCEL_MIN)
       if self.is_mk4:
-        # braking (BRAKE_OR_GAS_REQ / cmds): sign of accel with the anti-dither entry threshold.
-        # regen_brake (BRAKE_GAS_STATE only): light hysteresis — see MK4_REGEN_* above.
         braking = self.long_braking(self.accel, long_active, standstill, CS.out.vEgo)
         if not long_active:
           self.regen_brake = False
@@ -429,12 +389,13 @@ class CarController(CarControllerBase):
     # speed while ACC is engaged, masked otherwise (create_acc_cluster_mk4). The camera's own set speed is clicked up to
     # openpilot's (speed_sync_click), so that most frames go out untouched.
     if self.is_mk4 and self.CP.openpilotLongitudinalControl:
-      can_sends += [gwmcan.create_acc_cluster_mk4(self.CAN, stock_raw, **self.acc_cluster_args(CC)) for stock_raw in CS.acc_stock_raws]
+      can_sends += [gwmcan.create_acc_cluster_mk4(self.CAN, stock_raw, CC.longActive or self.acc_gas_override, self.cancel_demote_frames > 0,
+                                                  self.exit_chime_frames > 0, self.set_speed_kph(CC)) for stock_raw in CS.acc_stock_raws]
       if CS.acc_stock_raw is not None and self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):
         can_sends.append(gwmcan.create_speed_up_click_mk4(self.CAN))
 
     new_actuators = actuators.as_builder()
-    if self.CP.steerControlType == SteerControlType.angle:
+    if self.is_mk4:
       new_actuators.steeringAngleDeg = self.apply_angle_last
     else:
       new_actuators.torque = self.apply_torque_last / self.params.STEER_MAX

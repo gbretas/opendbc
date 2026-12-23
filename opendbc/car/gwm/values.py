@@ -66,10 +66,6 @@ class GwmSafetyFlags(IntFlag):
   FLEX_ENGAGE = 4
 
 
-def flex_engage(CP: CarParams) -> bool:
-  return bool(CP.safetyConfigs[-1].safetyParam & GwmSafetyFlags.FLEX_ENGAGE)
-
-
 @dataclass
 class GWMCarDocs(CarDocs):
   package: str = "Adaptive Cruise Control (ACC) & Lane Assist"
@@ -125,3 +121,7 @@ FW_QUERY_CONFIG = FwQueryConfig(
 )
 
 DBC = CAR.create_dbc_map()
+
+
+def flex_engage(CP: CarParams) -> bool:
+  return CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4 and bool(CP.safetyConfigs[-1].safetyParam & GwmSafetyFlags.FLEX_ENGAGE)
