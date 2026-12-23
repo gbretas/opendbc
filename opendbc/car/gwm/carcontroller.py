@@ -47,8 +47,9 @@ MK4_REGEN_ON_MS2 = -0.08
 MK4_REGEN_OFF_MS2 = 0.05
 
 # MK4: the switch from gas to brake waits for a real decel request, as each one jolts the car by 0.2-0.3 m/s^2 and planner
-# noise made several per second at a constant speed. Back to gas at 0 m/s^2. In between it is a gas request at MK4_GAS_COAST.
-MK4_BRAKE_ON_MS2 = MK4_REGEN_ON_MS2
+# noise made several per second at a constant speed. In between it is a gas request at MK4_GAS_COAST.
+MK4_BRAKE_ON_MS2 = -0.15
+MK4_BRAKE_OFF_MS2 = -0.03
 MK4_BRAKE_HYST_MIN_SPEED = 5.0  # m/s, below it and while stopping the sign of the accel decides
 
 
@@ -231,8 +232,8 @@ class CarController(CarControllerBase):
   def long_braking(self, accel: float, long_active: bool, stopping: bool, v_ego: float) -> bool:
     """True for a brake request, False for a gas request (MK4_BRAKE_*)"""
     braking = accel < 0
-    if long_active and not stopping and v_ego > MK4_BRAKE_HYST_MIN_SPEED and not self.brake_mode:
-      braking = accel <= MK4_BRAKE_ON_MS2
+    if long_active and not stopping and v_ego > MK4_BRAKE_HYST_MIN_SPEED:
+      braking = accel < MK4_BRAKE_OFF_MS2 if self.brake_mode else accel <= MK4_BRAKE_ON_MS2
     self.brake_mode = braking and long_active
     return braking
 

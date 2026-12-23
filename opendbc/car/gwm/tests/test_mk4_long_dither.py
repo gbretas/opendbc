@@ -4,7 +4,7 @@ stand with the brake released, which faults the stock ACC.
 import unittest
 
 from opendbc.car.gwm import gwmcan
-from opendbc.car.gwm.carcontroller import CarController, MK4_BRAKE_ON_MS2
+from opendbc.car.gwm.carcontroller import CarController, MK4_BRAKE_OFF_MS2, MK4_BRAKE_ON_MS2
 
 V = 60 / 3.6
 NOISE = [0.014, 0.005, -0.008, -0.008, 0.001, 0.02, 0.043, -0.002, -0.013, -0.0, -0.003, 0.003, 0.03, -0.024]
@@ -24,8 +24,8 @@ class TestMk4LongDither(unittest.TestCase):
   def test_real_decel_brakes(self):
     self.assertEqual(self._run([0.0, MK4_BRAKE_ON_MS2, -0.5]), [False, True, True])
 
-  def test_brake_mode_holds_until_accel_non_negative(self):
-    self.assertEqual(self._run([-0.3, -0.05, -0.01, 0.0, -0.01]), [True, True, True, False, False])
+  def test_brake_mode_holds_until_the_request_is_almost_gone(self):
+    self.assertEqual(self._run([-0.3, -0.1, -0.04, MK4_BRAKE_OFF_MS2, -0.1]), [True, True, True, False, False])
 
   def test_never_brake_request_with_accel_non_negative(self):
     # the 13e-146 fault: REQ=13 held at the brake-off baseline
