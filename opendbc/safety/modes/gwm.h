@@ -284,9 +284,17 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       // Kept in 0.1 deg units; -7796 recenters the DBC offset so 0 = straight ahead.
       uint32_t desired_angle_raw = (((uint32_t)msg->data[17] << 6) | ((uint32_t)msg->data[18] >> 2)) & 0x3FFFU;
       int desired_angle = from_offset(desired_angle_raw, 7796);
-      // EPS_LKAS_ANGLE_ENABLE (byte 21): 0x3F commands the EPS to execute the angle
-      bool steer_control_enabled = msg->data[21] == 0x3FU;
+      // EPS_LKAS_ANGLE_ENABLE (byte 21): 0x3F commands the EPS to execute the angle, 0x1F is idle
+      // EPS_LKAS_ANGLE_CFG (byte 22): authority, 0x81 (0%) to 0xE5 (100%); 0x81 while idle
+      uint8_t angle_enable = msg->data[21];
+      uint8_t angle_cfg = msg->data[22];
+      bool steer_control_enabled = angle_enable == 0x3FU;
       violation = steer_angle_cmd_checks_vm(desired_angle, steer_control_enabled, GWM_ANGLE_STEERING_LIMITS, GWM_ANGLE_STEERING_PARAMS);
+      if (steer_control_enabled) {
+        violation |= (angle_cfg < 0x81U) || (angle_cfg > 0xE5U);
+      } else {
+        violation |= (angle_enable != 0x1FU) || (angle_cfg != 0x81U);
+      }
     } else {
       int desired_torque = to_signed((((uint32_t)msg->data[12] & 0x7FU) << 3) | (((uint32_t)msg->data[13] & 0xE0U) >> 5), 10) + 1;
       bool steer_req = GET_BIT(msg, 125U);

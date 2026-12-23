@@ -593,8 +593,10 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     values = {f"{pos}_WHEEL_SPEED": speed * 3.6 for pos in ["FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT"]}
     return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, values)
 
-  def _angle_cmd_msg(self, angle: float, enabled: bool, increment_timer: bool = True):
-    values = {"STEER_REQUEST": angle, "EPS_LKAS_ANGLE_ENABLE": 0x3F if enabled else 0x1F}
+  def _angle_cmd_msg(self, angle: float, enabled: bool, increment_timer: bool = True, enable_byte: int | None = None, cfg: int | None = None):
+    values = {"STEER_REQUEST": angle,
+              "EPS_LKAS_ANGLE_ENABLE": enable_byte if enable_byte is not None else 0x3F if enabled else 0x1F,
+              "EPS_LKAS_ANGLE_CFG": cfg if cfg is not None else 0xE5 if enabled else 0x81}
     if increment_timer:
       self.safety.set_timer(self.cnt_angle_cmd * int(1e6 / self.LATERAL_FREQUENCY))
       self.__class__.cnt_angle_cmd += 1
@@ -659,6 +661,18 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertFalse(self._tx(self._angle_cmd_msg(0, True)))
     # passthrough idle frame (enable low, angle at measured wheel) is fine
     self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+
+  def test_angle_enable_and_authority_bytes(self):
+    # only the two states the EPS knows: active (0x3F) with authority 0x81-0xE5, idle (0x1F) with 0x81
+    self._reset_angle_measurement(0)
+    self._reset_speed_measurement(10.0)
+    for allowed in (True, False):
+      self.safety.set_controls_allowed(allowed)
+      for value in range(256):
+        self.assertEqual(value == 0x1F or (allowed and value == 0x3F),
+                         self._tx(self._angle_cmd_msg(0, False, enable_byte=value)), f"{allowed=} enable={value:#x}")
+        self.assertEqual(allowed and 0x81 <= value <= 0xE5, self._tx(self._angle_cmd_msg(0, True, cfg=value)), f"{allowed=} cfg={value:#x}")
+        self.assertEqual(value == 0x81, self._tx(self._angle_cmd_msg(0, False, cfg=value)), f"{allowed=} idle cfg={value:#x}")
 
   def test_steer_tx_while_brake(self):
     # OP_CRUISE: brake must not drop controls_allowed, and angle TX must still pass.
