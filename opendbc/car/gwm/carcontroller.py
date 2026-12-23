@@ -382,6 +382,11 @@ class CarController(CarControllerBase):
         ea_simulated_torque=ea_simulated_torque,
       ))
 
+    long_active = CC.longActive
+    if self.is_mk4:
+      # The panda blocks gas and brake from the step the driver brakes, presses the gas or taps UP; longActive drops later
+      long_active = bool(long_active and not (CS.out.brakePressed or CS.out.gasPressed or CS.prev_cancel))
+
     # Longitudinal control: 50 Hz, on the MK4 one ACC_CMD out per camera ACC_CMD in (freshness value and MAC, as STEER_CMD)
     if self.CP.openpilotLongitudinalControl and (CS.acc_cmd_stock_raws if self.is_mk4 else self.frame % 2 == 0):
       standstill = actuators.longControlState == LongCtrlState.stopping
@@ -393,15 +398,15 @@ class CarController(CarControllerBase):
       if self.is_mk4:
         # braking (BRAKE_OR_GAS_REQ / cmds): sign of accel with the anti-dither entry threshold.
         # regen_brake (BRAKE_GAS_STATE only): light hysteresis — see MK4_REGEN_* above.
-        braking = self.long_braking(self.accel, CC.longActive, standstill, CS.out.vEgo)
-        if not CC.longActive:
+        braking = self.long_braking(self.accel, long_active, standstill, CS.out.vEgo)
+        if not long_active:
           self.regen_brake = False
         elif self.accel <= MK4_REGEN_ON_MS2:
           self.regen_brake = True
         elif self.accel >= MK4_REGEN_OFF_MS2:
           self.regen_brake = False
         for stock_raw in CS.acc_cmd_stock_raws:
-          can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, stock_raw, accel, CC.longActive, standstill,
+          can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, stock_raw, accel, long_active, standstill,
                                                                   self.regen_brake, braking))
       else:
         can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))

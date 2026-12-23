@@ -1,0 +1,97 @@
+"""MK4 longitudinal through the real CarInterface and the panda, both on the same frames."""
+import unittest
+
+from typing import NamedTuple
+
+from opendbc.can.packer import CANPacker
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.gwm.gwmcan import checksum
+from opendbc.car.gwm.interface import CarInterface
+from opendbc.car.gwm.values import CAR
+from opendbc.safety.tests.libsafety import libsafety_py
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
+STALK_REST, STALK_DETENT, STALK_UP = 0x0F, 0x5A, 0x2D
+REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
+
+
+class AccCmd(NamedTuple):
+  request: int
+  gas: int      # GAS_CMD
+  brake: int    # counts below the released brake
+  standstill: bool
+  brake_state: bool
+  speed_real: int
+
+
+class LongSim:
+  """10 ms steps, the camera's ACC_CMD on every second one. Every frame sent must be the camera's next one and pass the panda."""
+
+  def __init__(self):
+    CP = CarInterface.get_params(CAR.GWM_HAVAL_H6_MK4, gen_empty_fingerprint(), [], True, False, False)
+    self.CI = CarInterface(CP)
+    self.packer = CANPacker('gwm_haval_h6_mk4_generated')
+    self.safety = libsafety_py.libsafety
+    self.safety.set_safety_hooks(structs.CarParams.SafetyModel.gwm, CP.safetyConfigs[-1].safetyParam)
+    self.safety.init_tests()
+    self.frame = 0
+    self.step(active=False)
+    self.step(active=False, stalk=STALK_DETENT)
+    assert self.safety.get_controls_allowed()
+
+  def camera_frame(self, request, speed_real):
+    dat = bytearray(64)
+    dat[9], dat[13], dat[14], dat[27], dat[28] = request, 140, speed_real, 192 >> 8, 192 & 0xFF
+    dat[56:] = self.frame.to_bytes(8, "big")  # freshness value and MAC
+    return bytes(dat)
+
+  def step(self, state=LongCtrlState.off, accel=0., active=True, kph=0., brake=False, gas=False, stalk=STALK_REST,
+           camera_request=REQ_IDLE, camera_speed=50):
+    self.frame += 1
+    wheels = {f"{w}_WHEEL_SPEED": kph for w in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+    frames = [self.packer.make_can_msg(name, 0, values) for name, values in (
+      ("WHEEL_SPEEDS", wheels), ("BRAKE2", {"PEDAL_BRAKE_PRESSED": int(brake)}), ("GAS_PEDAL", {"GAS_PEDAL_USER": 20 * gas}),
+      ("GEAR_STALK", {"GEAR_STALK_POSITION": stalk}))]
+    camera = [self.camera_frame(camera_request, camera_speed)] if self.frame % 2 == 0 else []
+    frames += [(0x143, dat, 2) for dat in camera]
+    for addr, dat, bus in frames:
+      self.safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, bytes(dat)))
+    self.CI.update([(self.frame * 10_000_000, frames)])
+
+    CC = structs.CarControl.new_message()
+    CC.enabled = CC.longActive = active
+    CC.actuators.longControlState = state
+    CC.actuators.accel = accel
+    sent = [dat for addr, dat, bus in self.CI.apply(CC.as_reader(), self.frame * 10_000_000)[1] if (addr, bus) == (0x143, 0)]
+    assert [d[56:] for d in sent] == [d[56:] for d in camera]
+    for dat in sent:
+      assert (dat[8], dat[24]) == (checksum(dat[9:16], 0xEF), checksum(dat[25:32], 0x87))
+      assert self.safety.safety_tx_hook(libsafety_py.make_CANPacket(0x143, 0, dat)), f"the panda blocked {self.decode(dat)}"
+    return [self.decode(dat) for dat in sent]
+
+  def run(self, steps, *args, **kwargs):
+    return [cmd for _ in range(steps) for cmd in self.step(*args, **kwargs)]
+
+  @staticmethod
+  def decode(dat):
+    assert (dat[12] >> 7) == (dat[29] >> 7)
+    return AccCmd(dat[9] & 0x1F, ((dat[27] & 0x1F) << 8 | dat[28]) - 192, 140 - dat[13], bool(dat[12] & 0x20), not dat[29] & 0x80, dat[14])
+
+
+DRIVER = {"brake": {"brake": True}, "gas": {"gas": True}, "UP": {"stalk": STALK_UP}}
+
+
+class TestMk4LongDriver(unittest.TestCase):
+  def test_the_driver_ends_gas_and_brake_in_the_same_step(self):
+    # longActive still on, as controlsd leaves it for a step or two
+    for name, driver in DRIVER.items():
+      for accel, request in ((1., REQ_GAS), (-1., REQ_BRAKE)):
+        with self.subTest(driver=name, accel=accel):
+          sim = LongSim()
+          self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
+          for cmd in sim.run(2, LongCtrlState.pid, accel, kph=36., **driver):
+            self.assertEqual((REQ_IDLE, 0, 0), cmd[:3])
+
+
+if __name__ == "__main__":
+  unittest.main()
