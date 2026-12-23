@@ -403,7 +403,7 @@ class TestMk4EndToEnd(unittest.TestCase):
 
   def test_each_camera_frame_goes_out_exactly_once(self):
     # a jittery 50 Hz camera drifting against the 100 Hz loop gives 0, 1 or 2 frames per step: on a real drive
-    # sending the last one on every second step repeated and skipped freshness values, and the EPS let go for 10 s
+    # sending the last one on every second step repeated and skipped counters, and the EPS let go for 10 s
     rng = random.Random(0)
     cam_t, k = 0., 0
     sent: dict[int, list[bytes]] = {0x12B: [], 0x143: []}

@@ -20,7 +20,7 @@ The MK4 has been driven only as a PHEV19. Both are community ports: openpilot lo
 | `GEAR_STALK` 0xC7 | read only | engage and disengage |
 
 The camera's frames end in a freshness value and a 48-bit MAC that openpilot can not compute. Each frame is sent on exactly
-once, with those bytes as they came: a repeated or missing freshness value makes the EPS drop the request.
+once, with those bytes as they came and the counter one step on: a counter that repeats or jumps makes the EPS drop the request.
 
 ## Engaging the MK4
 

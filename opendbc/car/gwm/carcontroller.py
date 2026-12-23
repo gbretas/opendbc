@@ -331,9 +331,8 @@ class CarController(CarControllerBase):
       can_sends.append(gwmcan.create_cancel_command(self.packer, self.CAN, CS.steer_and_ap_stalk_msg))
 
     if self.CP.steerControlType == SteerControlType.angle:
-      # MK4: one STEER_CMD out per camera STEER_CMD in. The frame carries the camera's freshness value and MAC, and the EPS
-      # drops the request when a value repeats or goes missing; the camera's 50 Hz drifts against this 100 Hz loop, so a
-      # send on every second loop did both in bursts.
+      # MK4: one STEER_CMD out per camera STEER_CMD in. The counter follows the camera's, and the EPS drops the request when
+      # it repeats or jumps; the camera's 50 Hz drifts against this 100 Hz loop, so a send on every second loop did both in bursts.
       if CS.steer_cmd_stock_raws:
         # the controller's wheel angle straight through, then lateral jerk + accel limits via the vehicle model. The helper
         # holds the current wheel angle when not lat_active, giving a bumpless hand-back on driver override.
