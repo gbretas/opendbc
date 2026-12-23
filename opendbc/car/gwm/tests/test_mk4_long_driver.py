@@ -117,6 +117,15 @@ class TestMk4LongDriver(unittest.TestCase):
           sim.step(active=False, kph=36., stalk=STALK_DETENT)
           self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
 
+  def test_a_gentle_pull_while_stopped_keeps_the_brake(self):
+    sim = LongSim(flex=True)
+    sim.run(10, LongCtrlState.stopping, -1.)
+    held = [*sim.run(2, LongCtrlState.stopping, -1., stalk=STALK_GENTLE), *sim.run(10, LongCtrlState.stopping, -1.)]
+    self.assertGreater(min(cmd.brake for cmd in held), 0)
+    self.assertFalse(sim.CS.buttonEvents)
+    # the brake pedal still ends it
+    self.assertEqual({0}, {cmd.brake for cmd in sim.run(4, LongCtrlState.stopping, -1., brake=True)})
+
   def test_only_light_brakes_are_toned_down(self):
     # 66 counts at -3.5 m/s^2
     for accel, brake in ((-0.25, 4), (-0.36, 6), (-0.5, 8), (-1., 18), (-2., 37), (-3.5, 66)):

@@ -715,6 +715,26 @@ class TestGwmEngageModes(common.SafetyTestBase):
       self.assertTrue(self.safety.get_controls_allowed())
       self.assertFalse(self._acc_ok())
 
+  def test_flex_gentle_pull_while_stopped_changes_nothing(self):
+    # the ACC keeps holding the car, and steering only stays steering only
+    for flex, pull, acc in self._engagements()[1:]:
+      with self.subTest(pull=pull.__name__):
+        self._set_mode(flex)
+        pull()
+        self._rx(self._speed(0.))
+        self._gentle_pull()
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertEqual(acc, self._acc_ok())
+        self._rx(self._speed(1.))
+        self._gentle_pull()
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertFalse(self._acc_ok())
+    self._set_mode(True)
+    self._rx(self._speed(0.))
+    self._gentle_pull()  # from off, as when moving
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+
   def test_up_and_cancel_end_everything(self):
     for end in (lambda: self._stalk(STALK_UP_GENTLE), lambda: self._stalk(STALK_UP_FURTHER), self._cancel):
       for flex, pull, _ in self._engagements():

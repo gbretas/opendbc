@@ -183,7 +183,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
         safety.gwm_flex_lat_only = false;
       }
       // only a release to rest: an UP ended controls above and arms nothing
-      if (safety_setup.gwm_flex_engage && safety.gwm_gentle_pull && (position == GWM_GEAR_STALK_REST)) {
+      // stopped with controls on, it changes nothing: the ACC may be holding the brake
+      bool gentle_release = safety.gwm_gentle_pull && (position == GWM_GEAR_STALK_REST);
+      if (safety_setup.gwm_flex_engage && gentle_release && (safety.vehicle_moving || !safety.controls_allowed)) {
         enter_controls();
         safety.gwm_flex_lat_only = true;
       }

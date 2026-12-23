@@ -192,7 +192,8 @@ class CarState(CarStateBase):
     self.prev_gear_all_d = gear_all_d
     moving = ret.vEgoRaw > MK4_ENGAGE_MIN_SPEED
     flex = flex_engage(self.CP)
-    self.gentle_pull = gentle and flex
+    # stopped, it is ignored: the ACC may be holding the brake. Both steps, so that the panda saw the car stopped too
+    self.gentle_pull = gentle and flex and not (ret.standstill and self.out.standstill)
     gestures = ((ButtonType.lkas, self.gentle_pull), (ButtonType.setCruise, engage and moving), (ButtonType.resumeCruise, held and moving and flex))
 
     speed_up = self.scroll_up.update(buttons["AP_INCREASE_SPEED_COMMAND"] or any(buttons_all["AP_INCREASE_SPEED_COMMAND"]))

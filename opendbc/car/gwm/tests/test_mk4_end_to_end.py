@@ -102,6 +102,16 @@ class TestMk4EndToEnd(unittest.TestCase):
                          [t for ret in pulls for t, pressed in self._events(ret) if pressed])
         self.assertEqual([not flex and i == 2 for i in range(len(pulls))], [ret.buttonEnable for ret in pulls])
 
+  def test_flex_gentle_pull_while_stopped_is_ignored(self):
+    # not in the step the car stops: the panda may have taken the release while it still moved
+    self._ci(flex=True)
+    wheel_speeds, gear = self._moving_in_d()
+    stopped = ("WHEEL_SPEEDS", 0, {})
+    self._update(wheel_speeds, gear, ("GEAR_STALK", 0, GENTLE))
+    self.assertTrue((BT.lkas, True) in self._events(self._update(gear, ("GEAR_STALK", 0, REST), stopped)))
+    self._update(gear, stopped, ("GEAR_STALK", 0, GENTLE))
+    self.assertFalse(self._events(self._update(gear, stopped, ("GEAR_STALK", 0, REST))))
+
   def test_flex_never_ahead_of_the_panda(self):
     # what the gestures leave on in openpilot is on in the panda too
     self._ci(flex=True)
@@ -111,10 +121,12 @@ class TestMk4EndToEnd(unittest.TestCase):
     car = self._moving_in_d()
     rng = random.Random(0)
     brake = gentle = detent = 0
-    engaged = acc = False
+    moving, engaged, acc = True, False, False
     for _ in range(5000):
       brake = int(rng.random() < (0.5 if brake else 0.05))
-      frames = [*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": brake}), ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": rng.choice(MK4_STALK_CODES)})]
+      moving ^= rng.random() < 0.1
+      frames = [("WHEEL_SPEEDS", 0, {name: value * moving for name, value in car[0][2].items()}), car[1],
+                ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": brake}), ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": rng.choice(MK4_STALK_CODES)})]
       rng.shuffle(frames)
       for name, bus, values in frames:
         counters = {"BRAKE2": (), "WHEEL_SPEEDS": ("COUNTER", "REAR_COUNTER")}.get(name, ("COUNTER",))
@@ -122,7 +134,7 @@ class TestMk4EndToEnd(unittest.TestCase):
         safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
       ret = self._update(*frames)
       for t, _ in self._events(ret):
-        if t in (BT.lkas, BT.setCruise):
+        if t in (BT.lkas, BT.setCruise) and (engaged or not ret.standstill):  # selfdrived does not engage while stopped
           engaged, acc = True, t == BT.setCruise
           gentle += not acc
           detent += acc
