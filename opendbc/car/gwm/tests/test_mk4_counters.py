@@ -33,6 +33,13 @@ class TestMk4Counters(unittest.TestCase):
       self.assertEqual([(steer[k][56:], acc[k][56:]) for k in (0, 1)], [(zeros[56:], zeros[56:]), (ones[56:], ones[56:])])
       self.assertEqual({steer[k][17] << 6 | steer[k][18] >> 2 for k in (0, 1)}, {7796 + 123})
 
+  def test_inactive_long_is_the_idle_camera_frame(self):
+    # with its ACC off the camera sends gas 0 and BRAKE_CMD -41: nothing to change, so the frame goes byte for byte
+    stock = bytearray(range(64))
+    stock[9], stock[13], stock[27], stock[28] = 8, 140, 0, 192
+    stock[8], stock[24] = gwmcan.checksum(stock[9:16], 0xEF), gwmcan.checksum(stock[25:32], 0x87)
+    self.assertEqual(gwmcan.create_longitudinal_command_mk4(CAN, bytes(stock), 0.5, False, False, False, False)[1], bytes(stock))
+
 
 if __name__ == "__main__":
   unittest.main()

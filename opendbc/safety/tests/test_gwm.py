@@ -41,11 +41,16 @@ class SafetyAngleParams:
                                        MAX_LATERAL_JERK=3.0 + 9.81 * 0.06)
 
 
-def acc_cmd_values(gas=0, brake=0, request=None):
-  # ACC_CMD as openpilot sends it: gas and brake each with its own BRAKE_OR_GAS_REQ, the camera's idle one otherwise
+def acc_cmd_values(gas=0, brake=0, request=None, released=0):
+  # ACC_CMD as openpilot sends it: gas and brake each with its own BRAKE_OR_GAS_REQ, the camera's idle one otherwise.
+  # released: BRAKE_CMD while not braking, 0 on the MK3 and -41 on the MK4
   if request is None:
     request = REQ_BRAKE if brake else REQ_GAS if gas else REQ_IDLE
-  return {"BRAKE_OR_GAS_REQ": request, "GAS_CMD": gas, "BRAKE_CMD": -brake}
+  return {"BRAKE_OR_GAS_REQ": request, "GAS_CMD": gas, "BRAKE_CMD": released - brake}
+
+
+def mk4_acc_cmd_values(gas=0, brake=0, request=None):
+  return acc_cmd_values(gas, brake, request, released=-41)
 
 
 opendbc = "gwm_haval_h6_mk3_generated"
@@ -176,19 +181,11 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     return self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas=gas))
 
   def test_never_gas_and_brake_together(self):
-    # 41 is the MK4's brake-released baseline (BRAKE_CMD -41), sent all along in gas mode
     self.safety.set_controls_allowed(True)
     for request in range(32):
       for gas in (self.MIN_GAS, 0, 1, 100, self.MAX_GAS):
-        for brake in (-1, 0, 1, 41, 42, self.MAX_BRAKE, self.MAX_BRAKE + 1):
-          if brake < 0 or brake > self.MAX_BRAKE:
-            allowed = False
-          elif request == REQ_GAS:
-            allowed = brake <= 41
-          elif request == REQ_BRAKE:
-            allowed = gas == 0
-          else:
-            allowed = gas == 0 and brake == 0
+        for brake in (-1, 0, 1, self.MAX_BRAKE, self.MAX_BRAKE + 1):
+          allowed = 0 <= brake <= self.MAX_BRAKE and (gas == 0 or request == REQ_GAS) and (brake == 0 or request == REQ_BRAKE)
           msg = self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas, brake, request))
           self.assertEqual(allowed, self._tx(msg), f"{request=} {gas=} {brake=}")
 
@@ -399,8 +396,9 @@ class TestGwmEngageModes(common.SafetyTestBase):
     return self._tx(self.packer.make_can_msg_safety("STEER_CMD", 0, values))
 
   def _acc_ok(self):
-    return self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas=100))) and \
-           self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(brake=10)))
+    gas, brake = (self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v))) for v in ({"gas": 100}, {"brake": 10}))
+    self.assertEqual(gas, brake)
+    return gas
 
   def _gentle_pull(self):
     self._stalk(STALK_GENTLE)
@@ -468,7 +466,7 @@ class TestGwmEngageModes(common.SafetyTestBase):
     self._stalk()
     self.assertTrue(self.safety.get_controls_allowed())
     self.assertFalse(self._acc_ok())
-    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values())))  # inactive
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values())))  # inactive
 
   def test_flex_the_last_pull_decides_acc(self):
     self._set_mode(True)
@@ -673,7 +671,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self.assertEqual(value == 0x81, self._tx(self._angle_cmd_msg(0, False, cfg=value)), f"{allowed=} idle cfg={value:#x}")
 
   def _acc_cmd_msg(self, gas=0, brake=0):
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, acc_cmd_values(gas, brake))
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake))
 
   def _brake(self, pressed):
     self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
@@ -687,6 +685,18 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     if release_first:
       self._stalk()
     self._stalk(STALK_DETENT)
+
+  def test_mk4_gas_and_brake_limits(self):
+    # counted from the released brake: BRAKE_CMD -41, or -107 at the most
+    for allowed in (True, False):
+      self.safety.set_controls_allowed(allowed)
+      for request in range(32):
+        for gas in (-11, 0, 1, 4577, 4578):
+          for brake in (-41, -1, 0, 1, 66, 67):
+            ok = (gas == 0 or (allowed and request == REQ_GAS and gas in (1, 4577))) and \
+                 (brake == 0 or (allowed and request == REQ_BRAKE and brake in (1, 66)))
+            self.assertEqual(ok, self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))),
+                             f"{allowed=} {request=} {gas=} {brake=}")
 
   def test_a_byte_the_lever_never_sends_is_no_release(self):
     # a detent with the brake down, held past its release, then a corrupt byte: the next detent frame is no fresh edge.

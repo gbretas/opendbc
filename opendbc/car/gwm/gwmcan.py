@@ -20,7 +20,7 @@ REQ_GAS = 12
 REQ_BRAKE = 13
 GAS_MAX = 4577
 BRAKE_MAX = 107
-BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) with the brake released
+BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) where braking starts; the MK4 camera sends -41 whenever it does not brake
 
 
 def next_counter(counter) -> int:
@@ -135,10 +135,8 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
   The powertrain takes brake or gas from the two STATE fields, not from the request: with a brake request over a copied
   gas state the e-motor stays in drive and never regenerates. `regen` is that state (carcontroller's MK4_REGEN_*)."""
   b = bytearray(acc_cmd_stock_raw)
-  brake_cmd = gas_cmd = 0
+  brake_cmd, gas_cmd = -BRAKE_RELEASED, 0  # released, in gas mode and inactive too, as the camera: 0 braked under the gas
   if active:
-    # BRAKE_CMD stays at the released baseline in gas mode, as the camera sends it: 0 there braked under the gas
-    brake_cmd = -BRAKE_RELEASED
     if braking:
       brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
     else:

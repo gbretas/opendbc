@@ -232,6 +232,13 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     .max_brake = 107,
   };
 
+  static const LongitudinalLimits GWM_MK4_LONG_LIMITS = {
+    .max_gas = 4577,
+    .min_gas = -10,
+    .inactive_gas = 0,
+    .max_brake = 66,
+  };
+
   static const AngleSteeringLimits GWM_ANGLE_STEERING_LIMITS = {
     .max_angle = 3600,  // 360 deg, matches CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX
     .angle_deg_to_can = 10.0f,
@@ -272,26 +279,20 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   }
 
   if (msg_matches(msg, GWM_LONG_CONTROL, GWM_MAIN_BUS)) {
-    const int GWM_BRAKE_RELEASED = 41;  // BRAKE_CMD -41, what the MK4 camera sends while it drives with gas
-    uint8_t request = msg->data[9] & 0x1FU;  // BRAKE_OR_GAS_REQ
-    int brake_raw = 181 - (int)msg->data[13];
-    int gas_raw = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
-    violation = longitudinal_brake_checks(brake_raw, GWM_LONG_LIMITS) || longitudinal_gas_checks(gas_raw, GWM_LONG_LIMITS);
+    const LongitudinalLimits limits = safety_setup.gwm_op_cruise ? GWM_MK4_LONG_LIMITS : GWM_LONG_LIMITS;
+    // counts below the released brake, what the camera sends whenever it does not brake: byte 181 on the MK3, 140 on the MK4
+    int brake = (safety_setup.gwm_op_cruise ? 140 : 181) - (int)msg->data[13];
+    int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
+    violation = longitudinal_brake_checks(brake, limits) || longitudinal_gas_checks(gas, limits) || (brake < 0);
 
-    // steering only: no active longitudinal
-    if (safety.gwm_flex_lat_only) {
-      violation |= (gas_raw != GWM_LONG_LIMITS.inactive_gas) || (brake_raw != 0);
+    // gas and brake each only with its own BRAKE_OR_GAS_REQ, so never both, and neither while steering only
+    uint8_t request = msg->data[9] & 0x1FU;
+    if ((request != 12U) || safety.gwm_flex_lat_only) {
+      violation |= gas != limits.inactive_gas;
     }
-
-    // never gas and brake at once: each only with its own request, and nothing with any other
-    if (request == 12U) {
-      violation |= brake_raw > GWM_BRAKE_RELEASED;
-    } else if (request == 13U) {
-      violation |= gas_raw != GWM_LONG_LIMITS.inactive_gas;
-    } else {
-      violation |= (gas_raw != GWM_LONG_LIMITS.inactive_gas) || (brake_raw != 0);
+    if ((request != 13U) || safety.gwm_flex_lat_only) {
+      violation |= brake != 0;
     }
-    violation |= brake_raw < 0;
   }
 
   // MK4 set-speed sync: only the AP_INCREASE_SPEED_COMMAND click (byte2 0x10, all else 0), only to the camera and
