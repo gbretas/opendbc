@@ -9,6 +9,7 @@ from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
 from opendbc.car.gwm.mk4_rearm import MAX_ATTEMPTS, QUIET_FRAMES, RECOVERED_FRAMES, RELEASE_FRAMES, STUCK_FRAMES, Mk4EpsRearm
 from opendbc.car.gwm.values import CAR, CarControllerParams
+from opendbc.car.lateral import get_max_angle_vm
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -166,6 +167,19 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
         self.assertLessEqual(back[0], CarControllerParams.MK4_ANGLE_ERROR_MAX_NOT_OBEYING + 0.1 + 1e-6)
         self.assertLessEqual(max(abs(cmd - last) for (_, last, _), (now, cmd, _) in pairs if now), step)
         self.assertLess(max(abs(cmd - wheel) for now, cmd, wheel in self.sent if not now), 0.01)
+
+  def test_engage_in_a_tight_curve(self):
+    # past openpilot's lateral accel limit, short of the panda's, which took every frame (step())
+    for kph in (60., 90., 120.):
+      with self.subTest(kph=kph):
+        self.setUp()
+        self.kph, self.drift = kph, 0.
+        self.wheel = 1.15 * get_max_angle_vm(kph / 3.6, self.CC.VM, CarControllerParams)
+        self.step(20, lat=False)
+        self.sent = []
+        self.step(300, plan=0.)
+        self.assertTrue(all(self.requests()))
+        self.assertLess(self.wheel, 1.)
 
   def test_a_hand_on_the_wheel_is_left_alone(self):
     # below the latch's 130: the request stays as it was, nothing is dropped nor asked for again

@@ -2,7 +2,7 @@ import numpy as np
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus, DT_CTRL, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.lateral import apply_meas_steer_torque_limits, apply_steer_angle_limits_vm
+from opendbc.car.lateral import apply_meas_steer_torque_limits, apply_steer_angle_limits_vm, get_max_angle_delta_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.gwm import gwmcan
@@ -184,6 +184,8 @@ class CarController(CarControllerBase):
       max_rate = np.interp(v_kph, [P.MK4_ANGLE_RATE_V_LO, P.MK4_ANGLE_RATE_V_HI], [P.MK4_ANGLE_RATE_LOW, P.MK4_ANGLE_RATE_HIGH])
       apply_angle = float(np.clip(apply_angle, self.apply_angle_last - max_rate, self.apply_angle_last + max_rate))
     # start from the wheel on every engage
+      # the jerk limit again: the accel limit after it moves the command by any step, as on an engage in a tight curve
+      max_rate = min(max_rate, get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1), self.VM, P))
     self.angle_lpf = apply_angle if lat_active else CS.out.steeringAngleDeg
     return apply_angle
 
