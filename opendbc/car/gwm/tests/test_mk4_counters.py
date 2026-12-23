@@ -31,6 +31,7 @@ class TestMk4Counters(unittest.TestCase):
         for i in set(range(64)) - ours:
           self.assertNotEqual(a[i], b[i], i)
       self.assertEqual([(steer[k][56:], acc[k][56:]) for k in (0, 1)], [(zeros[56:], zeros[56:]), (ones[56:], ones[56:])])
+      self.assertEqual([steer[k][15] & 0xF0 for k in (0, 1)], [0, 0xD0])  # never the MK3's torque request
       self.assertEqual({steer[k][17] << 6 | steer[k][18] >> 2 for k in (0, 1)}, {7796 + 123})
 
   def test_inactive_long_is_the_idle_camera_frame(self):

@@ -61,7 +61,7 @@ def create_steer_command_angle(CAN: CanBus, steer_stock_raw: bytes, apply_angle:
   b[21] = 0x3F if lat_active else 0x1F
   b[22] = angle_cfg if lat_active else MK4_STEER_CFG_ZERO
   counter = next_counter(b[15] & 0x0F)
-  b[15] = (b[15] & 0xF0) | counter
+  b[15] = (b[15] & 0xD0) | counter  # without the MK3's torque request, which the panda blocks
   b[23] = (b[23] & 0xF0) | counter
   b[8] = checksum(b[9:16], 0x9B)
   b[16] = checksum(b[17:24], 0x34)
