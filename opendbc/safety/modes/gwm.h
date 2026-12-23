@@ -272,7 +272,13 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       uint8_t angle_enable = msg->data[21];
       uint8_t angle_cfg = msg->data[22];
       bool steer_control_enabled = angle_enable == 0x3FU;
+      const int max_angle = GWM_ANGLE_STEERING_LIMITS.max_angle;
+      const int angle_last = safety.desired_angle_last;
       violation = steer_angle_cmd_checks_vm(desired_angle, steer_control_enabled, GWM_ANGLE_STEERING_LIMITS, GWM_ANGLE_STEERING_PARAMS);
+      // the vehicle model allows any angle and any step at parking speeds. openpilot steps 1 deg at most
+      const bool jump = steer_control_enabled && (safety_max_limit_check(desired_angle, max_angle, -max_angle) ||
+                                                  safety_max_limit_check(desired_angle, angle_last + 50, angle_last - 50));
+      violation = steer_angle_cmd_common_checks(violation || jump, desired_angle, steer_control_enabled, max_angle);
       if (steer_control_enabled) {
         violation |= (angle_cfg < 0x81U) || (angle_cfg > 0xE5U);
       } else {

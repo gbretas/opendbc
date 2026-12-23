@@ -622,6 +622,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
   mk4 = "gwm_haval_h6_mk4_generated"
 
   STEER_ANGLE_MAX = 360  # deg, matches gwm.h max_angle 3600 (0.1 deg units)
+  MAX_ANGLE_STEP = 5  # deg per frame
   DEG_TO_CAN = 10
 
   # vehicle-model path (like Tesla): no v1 rate lookups, the tests that use them are overridden below
@@ -660,11 +661,17 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     return self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, values)
 
   def test_angle_cmd_when_enabled(self):
-    # lateral accel and jerk are properly tested below (vm limits, like Tesla).
-    # NOTE: steer_angle_cmd_checks_vm does NOT enforce limits.max_angle in the active path
-    # (upstream semantics, same as Tesla): the ISO lateral-accel limit is the effective cap,
-    # and at the 1 m/s fudged-speed floor it sits above 360 deg (parking needs near-full lock).
-    pass
+    # lateral accel and jerk are tested below. At parking speeds they allow more than these: 360 deg, and 5 deg per frame
+    self.safety.set_controls_allowed(True)
+    self._reset_speed_measurement(0)
+    for sign in (-1, 1):
+      for last, angle, ok in ((0, 5, True), (0, 5.1, False), (300, 305, True), (300, 305.1, False), (300, 295, True), (300, 294.9, False),
+                              (358, 360, True), (358, 360.1, False)):
+        self._reset_angle_measurement(0)
+        self.safety.set_desired_angle_last(sign * last * self.DEG_TO_CAN)
+        self.assertEqual(ok, self._tx(self._angle_cmd_msg(sign * angle, True)), f"{sign=} {last=} {angle=}")
+        # a blocked step starts over from the measured wheel, so sending it again gets nowhere
+        self.assertEqual(round(sign * angle * self.DEG_TO_CAN) if ok else 0, self.safety.safety_a.state.desired_angle_last)
 
   def test_lateral_accel_limit(self):
     # commanded angle must stay under the vm lateral-accel limit for the measured speed
@@ -697,7 +704,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self._tx(self._angle_cmd_msg(0, True))
 
         # within the per-frame delta -> allowed
-        max_delta = round_angle_mk4(get_max_angle_delta_vm(speed, self.VM, SafetyAngleParams), -2) * sign
+        max_delta = min(self.MAX_ANGLE_STEP, round_angle_mk4(get_max_angle_delta_vm(speed, self.VM, SafetyAngleParams), -2)) * sign
         self.assertTrue(self._tx(self._angle_cmd_msg(max_delta, True)))
         self.assertTrue(self._tx(self._angle_cmd_msg(0, True)))
 
