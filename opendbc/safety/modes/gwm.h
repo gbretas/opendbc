@@ -278,6 +278,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       } else {
         violation |= (angle_enable != 0x1FU) || (angle_cfg != 0x81U);
       }
+      violation |= GET_BIT(msg, 125U);  // the MK3's torque request, never set on the MK4
     } else {
       int desired_torque = to_signed((((uint32_t)msg->data[12] & 0x7FU) << 3) | (((uint32_t)msg->data[13] & 0xE0U) >> 5), 10) + 1;
       bool steer_req = GET_BIT(msg, 125U);

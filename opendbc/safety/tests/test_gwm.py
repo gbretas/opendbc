@@ -963,6 +963,16 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     for flex in (0, GwmSafetyFlags.FLEX_ENGAGE):
       self._gesture_campaign(flex)
 
+  def test_the_torque_request_of_the_mk3_is_blocked(self):
+    self._detent()
+    self._reset_angle_measurement(0)
+    self._set_prev_desired_angle(0)
+    for enabled in (True, False):
+      msg = self._angle_cmd_msg(0, enabled)
+      self.assertTrue(self._tx(msg))
+      msg[0].data[15] |= 0x20
+      self.assertFalse(self._tx(msg))
+
   def test_active_long_blocked_while_mk4_gas(self):
     # MK4's pedal is GAS_PEDAL_USER (0xB5); 0x60 GAS_POSITION stays 0 on this car
     self._detent()
