@@ -25,7 +25,7 @@ BO_ 161 STEER_AND_AP_STALK: 8 XXX
  SG_ CRC_X2D : 7|8@0+ (1,0) [0|255] "" XXX
  SG_ STEERING_ANGLE : 13|13@0+ (0.1,0) [0|65535] "degs" XXX
  SG_ STEERING_DIRECTION : 16|1@0+ (1,0) [0|1] "" XXX
- SG_ STEERING_RATE : 29|12@0+ (0.004,0) [0|4095] "" XXX
+ SG_ STEERING_RATE : 29|12@0+ (0.2,0) [0|819] "deg/s" XXX
  SG_ RATE_DIRECTION : 33|2@0+ (1,0) [0|3] "" XXX
  SG_ AP_REDUCE_DISTANCE_COMMAND : 44|1@0+ (1,0) [0|1] "" XXX
  SG_ AP_INCREASE_DISTANCE_COMMAND : 45|1@0+ (1,0) [0|1] "" XXX
@@ -243,8 +243,7 @@ CM_ SG_ 147 REQ_REVIEW_SPEED "INITIALLY ADJUSTED TO KPH BUT ITS NOT";
 CM_ SG_ 147 REQ_REVIEW_SPEED2 "INITIALLY ADJUSTED TO KPH BUT ITS NOT";
 CM_ SG_ 161 STEERING_ANGLE "0 CENTER";
 CM_ SG_ 161 STEERING_DIRECTION "1=right (CW), 0=left (CCW). Confirmed MK4: changes exactly at wheel center.";
-CM_ SG_ 161 STEERING_RATE "Peak identified 3680, 0 = stopped";
-CM_ SG_ 161 RATE_DIRECTION "Unconfirmed — current VAL_ labels make no sense. Needs re-analysis.";
+CM_ SG_ 161 STEERING_RATE "Magnitude; the side is in RATE_DIRECTION (0 left, 3 right)";
 CM_ SG_ 161 AP_REDUCE_DISTANCE_COMMAND "AUTOPILOT STALK";
 CM_ SG_ 161 AP_CANCEL_COMMAND "1 when stalk pulled UP (D→N, D→R skip-N, or any→P lateral button). Confirmed MK4.";
 CM_ SG_ 161 AP_ENABLE_COMMAND "1 when stalk pulled DOWN (R→D, N→D). Confirmed MK4. Also triggers ACC activation.";
@@ -291,7 +290,6 @@ CM_ SG_ 199 STALK_UP "byte1 bit5: 1 on ANY upward lever motion (gentle UP 0x2d A
 CM_ SG_ 199 STALK_FURTHER "byte1 bit4: 1 only on the hard-detent 'further/click' gestures (FURTHER_DOWN, FURTHER_UP, P->D). Combine with STALK_DOWN/STALK_UP to tell gentle from further (gentle = direction bit set AND STALK_FURTHER=0).";
 CM_ SG_ 199 CRC "byte0: per-frame message checksum. Read-only signal (openpilot never transmits 0xC7); checksum algorithm not reverse-engineered.";
 CM_ SG_ 199 COUNTER "byte7 low nibble: rolling 0-15 message counter.";
-VAL_ 161 RATE_DIRECTION 1 "unknown_1" 2 "unknown_2" 3 "unknown_3";
 VAL_ 323 BRAKE_OR_GAS_REQ 12 "GAS_REQ" 13 "BRAKE_REQ";
 VAL_ 367 BSM_RIGHT 0 "clear" 1 "car_present" 3 "car_present_blinker_active";
 VAL_ 367 BSM_LEFT 0 "clear" 1 "car_present" 3 "car_present_blinker_active";
