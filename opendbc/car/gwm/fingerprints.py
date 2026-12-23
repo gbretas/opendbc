@@ -4,7 +4,7 @@ from opendbc.car.gwm.values import CAR
 
 Ecu = CarParams.Ecu
 
-# no ECU answers FW queries on this harness: the MK4 is identified by its CAN messages
+# no ECU of the first MK4 answered the FW query: it is identified by its CAN messages
 FINGERPRINTS = {
   CAR.GWM_HAVAL_H6_MK4: [{  # PHEV19 2026
     96: 64, 161: 8, 181: 64, 189: 16, 199: 8, 240: 8, 241: 8, 259: 64, 273: 8, 283: 64,
