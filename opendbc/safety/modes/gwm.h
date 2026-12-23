@@ -33,21 +33,34 @@
 // (gwm_flex_lat_only). In every mode the brake, any UP and a 0xA1 cancel end all of it, until a new gesture with the brake up.
 
 // Every 8-byte block of a message carries its own CRC8 (poly 0x1D, first byte) and 0-14 counter (last byte, low nibble).
-// GWM_RX_STEER_RELATED and GWM_GAS are checked on block B (bytes 8-15), where the EPS torque and gas signals used below
-// live; the other RX checks with a checksum or a counter on block A.
-static bool gwm_checks_block_b(const CANPacket_t *msg) {
-  return (msg->addr == GWM_RX_STEER_RELATED) || (msg->addr == GWM_GAS);
+// This is the block of the signals used below; GWM_SPEED's rear wheels are in a second one.
+#define GWM_SPEED_REAR_BLOCK  40U
+
+static uint32_t gwm_checked_block(const CANPacket_t *msg) {
+  uint32_t block = 0U;
+  if ((msg->addr == GWM_RX_STEER_RELATED) || (msg->addr == GWM_GAS)) {
+    block = 8U;
+  } else if (msg->addr == GWM_GAS_PEDAL) {
+    block = 24U;
+  } else {
+  }
+  return block;
 }
 
 static uint8_t gwm_get_counter(const CANPacket_t *msg) {
-  return msg->data[gwm_checks_block_b(msg) ? 15U : 7U] & 0xFU;
+  return msg->data[gwm_checked_block(msg) + 7U] & 0xFU;
 }
 
 static uint32_t gwm_get_checksum(const CANPacket_t *msg) {
-  return msg->data[gwm_checks_block_b(msg) ? 8U : 0U];
+  uint32_t chksum = msg->data[gwm_checked_block(msg)];
+  if (msg->addr == GWM_SPEED) {
+    chksum |= (uint32_t)msg->data[GWM_SPEED_REAR_BLOCK] << 8;
+  }
+  return chksum;
 }
 
-static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
+// over the 7 bytes after the CRC
+static uint32_t gwm_block_crc(const CANPacket_t *msg, uint32_t block, uint8_t xor_out) {
   // CRC-8 lookup table for poly 0x1D (MSB-first), same table as mg.h
   // generated with: python3 -c 'f=lambda c:[c:=((c<<1)^0x1D)&0xFF if c&0x80 else (c<<1)&0xFF for _ in range(8)][-1];print(",\n".join("    "+", ".join(f"0x{f(i):02X}U" for i in range(r,r+16)) for r in range(0,256,16)))'
   static const uint8_t gwm_crc_lut[256] = {
@@ -68,7 +81,15 @@ static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
     0xB2U, 0xAFU, 0x88U, 0x95U, 0xC6U, 0xDBU, 0xFCU, 0xE1U, 0x5AU, 0x47U, 0x60U, 0x7DU, 0x2EU, 0x33U, 0x14U, 0x09U,
     0x7FU, 0x62U, 0x45U, 0x58U, 0x0BU, 0x16U, 0x31U, 0x2CU, 0x97U, 0x8AU, 0xADU, 0xB0U, 0xE3U, 0xFEU, 0xD9U, 0xC4U
   };
-  // one constant per message, from logged frames
+  uint8_t crc = 0x00U;
+  for (uint32_t i = 1U; i < 8U; i++) {
+    crc = gwm_crc_lut[crc ^ msg->data[block + i]];
+  }
+  return (uint32_t)crc ^ (uint32_t)xor_out;
+}
+
+static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
+  // one constant per block, from logged frames
   uint8_t xor_out = 0x7FU;  // GWM_SPEED
   if (msg->addr == GWM_ADAS_ACTIVATION) {
     xor_out = 0x2DU;
@@ -78,16 +99,18 @@ static uint32_t gwm_compute_checksum(const CANPacket_t *msg) {
     xor_out = 0x95U;
   } else if (msg->addr == GWM_BRAKE) {
     xor_out = 0xEEU;  // MK3 only
+  } else if (msg->addr == GWM_GEAR_STALK) {
+    xor_out = 0x22U;
+  } else if (msg->addr == GWM_GAS_PEDAL) {
+    xor_out = 0xFBU;
   } else {
   }
 
-  // the 7 bytes after the CRC
-  uint8_t crc = 0x00U;
-  uint32_t start = gwm_checks_block_b(msg) ? 9U : 1U;
-  for (uint32_t i = start; i < (start + 7U); i++) {
-    crc = gwm_crc_lut[crc ^ msg->data[i]];
+  uint32_t chksum = gwm_block_crc(msg, gwm_checked_block(msg), xor_out);
+  if (msg->addr == GWM_SPEED) {
+    chksum |= gwm_block_crc(msg, GWM_SPEED_REAR_BLOCK, 0x1AU) << 8;
   }
-  return (uint32_t)crc ^ (uint32_t)xor_out;
+  return chksum;
 }
 
 // One of the lever's GEAR_STALK_POSITION codes
@@ -168,7 +191,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     if (stalk_up) {
       exit_controls();
     }
-    // the CRC is not checked: any other byte is neither a detent nor a release
+    // any other byte is neither a detent nor a release
     uint8_t position = msg->data[1];
     if (gwm_gear_stalk_code(position)) {
       bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
@@ -329,15 +352,15 @@ static safety_config gwm_init(uint16_t param) {
     {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // EPS torque
   };
 
-  // MK4: GWM_BRAKE's CRC constant changes from frame to frame, GWM_GEAR_STALK's CRC is unknown, and no counter but the common
-  // ones has been verified. An array of its own, as the MK3 has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
+  // MK4: GWM_BRAKE has neither a CRC nor a counter; the others verified on 12.5 h of one car. An array of its own, as the MK3
+  // has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
   static const RxCheck gwm_mk4_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
     {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
     {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // engage gestures
-    {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
+    {.msg = {{GWM_GEAR_STALK, GWM_MAIN_BUS, 8, 20U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // engage gestures
+    {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
   };
 
   // these describe the car, so release builds read them too

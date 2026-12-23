@@ -22,7 +22,7 @@ from opendbc.car.psa.psacan import psa_checksum
 from opendbc.car.rivian.riviancan import rivian_checksum
 from opendbc.car.ford.fordcan import FORD_CHECKSUM_FIELDS, ford_checksum
 from opendbc.car.mg.mgcan import mg_checksum
-from opendbc.car.gwm.gwmcan import GWM_MK3_ONLY, GWM_RX_COUNTER, GWM_RX_CRC, gwm_checksum, gwm_setup_signal
+from opendbc.car.gwm.gwmcan import GWM_MK4_RX_COUNTER, GWM_RX_CRC, gwm_checksum, gwm_setup_signal
 
 
 class SignalType:
@@ -293,11 +293,10 @@ def get_checksum_state(dbc_name: str) -> ChecksumState | None:
     return ChecksumState(SignalType.MG_CHECKSUM, mg_checksum, mg_setup_signal, checksum_pattern=r"Chksm|^ChLKARespToqPVHSC2$")
   elif dbc_name.startswith("gwm_haval_h6_"):
     # what the panda checks, so that carstate reads the frames the panda reads
-    crcs = counters = frozenset(GWM_RX_CRC)
-    if dbc_name.startswith("gwm_haval_h6_mk4"):
-      crcs, counters = crcs - {GWM_MK3_ONLY}, GWM_RX_COUNTER
+    crcs = frozenset(addr for addr, _ in GWM_RX_CRC)
+    counters = GWM_MK4_RX_COUNTER if dbc_name.startswith("gwm_haval_h6_mk4") else crcs
     return ChecksumState(SignalType.GWM_CHECKSUM, gwm_checksum, gwm_setup_signal, counter_fields=counters,
-                         checksum_pattern=r"^(CRC_X2D|CRC_X7F|B_CRC_X61|CRC2|CRC)$", checksum_fields={addr: () for addr in crcs})
+                         checksum_pattern=r"^(CRC_X2D|CRC_X7F|REAR_CRC|B_CRC_X61|CRC2|CRC)$", checksum_fields={addr: () for addr in crcs})
   elif dbc_name == "rivian_primary_actuator":
     return ChecksumState(SignalType.RIVIAN_CHECKSUM, rivian_checksum, rivian_setup_signal, checksum_pattern=r"_Checksum$")
   return None

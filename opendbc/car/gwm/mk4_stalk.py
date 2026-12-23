@@ -2,7 +2,7 @@
 
 openpilot's rules are stricter than the panda's, so that on the same frames it does not engage while the panda refuses:
 - panda: a fresh detent with the brake up
-- here: also in D and moving through the whole pull, with clean 0x13B / 0xA1 counters. The two counter histories start apart,
+- here: also in D and moving through the whole pull, with clean counters on what the panda checks. The two counter histories start apart,
   as card parses before pandad sets the safety mode
 A frame lost between the two can still leave them apart: openpilot then raises controlsMismatch.
 """
@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 
-# GEAR_STALK_POSITION as the lever sends it, each bit with its complement. The CRC is not checked, so any other byte counts as
-# DOWN held: neither a detent nor a release.
+# GEAR_STALK_POSITION as the lever sends it, each bit with its complement. Any other byte counts as DOWN held: neither a detent
+# nor a release.
 MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
 MK4_STALK_CODES = (MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP)
 

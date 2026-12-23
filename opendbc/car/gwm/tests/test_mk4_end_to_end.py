@@ -88,7 +88,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return frames
 
   def test_up_and_down_in_one_frame_is_a_cancel_not_a_gesture(self):
-    # 0xC7's CRC goes unchecked: a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
+    # a frame with both bits is a cancel in the panda (gwm.h), so carstate must not engage on it
     car = self._moving_in_d()
     events = self._events(self._update(*car, ("GEAR_STALK", 0, {"STALK_DOWN": 1, "STALK_FURTHER": 1, "STALK_UP": 1})))
     self.assertFalse((BT.setCruise, True) in events)

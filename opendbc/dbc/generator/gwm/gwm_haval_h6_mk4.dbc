@@ -21,8 +21,10 @@ BO_ 161 STEER_AND_AP_STALK: 8 XXX
  SG_ COUNTER : 59|4@0+ (1,0) [0|14] "" XXX
 
 BO_ 181 GAS_PEDAL: 64 XXX
+ SG_ CRC : 199|8@0+ (1,0) [0|255] "" XXX
  SG_ GAS_PEDAL_CMD : 207|8@0+ (0.393700787,0) [0|100] "%" XXX
  SG_ GAS_PEDAL_USER : 247|8@0+ (0.393700787,0) [0|100] "%" XXX
+ SG_ COUNTER : 251|4@0+ (1,0) [0|14] "" XXX
 
 BO_ 199 GEAR_STALK: 8 XXX
  SG_ CRC : 7|8@0+ (1,0) [0|255] "" XXX
@@ -38,9 +40,7 @@ BO_ 259 SPEED: 64 XXX
  SG_ COUNTER2 : 251|4@0+ (1,0) [0|14] "" XXX
 
 BO_ 288 BRAKE2: 64 XXX
- SG_ CRC : 7|8@0+ (1,0) [0|255] "" XXX
  SG_ PEDAL_BRAKE_PRESSED : 11|1@0+ (1,0) [0|1] "" XXX
- SG_ COUNTER : 59|4@0+ (1,0) [0|14] "" XXX
 
 BO_ 299 STEER_CMD: 64 XXX
  SG_ CRC_COUNTER : 71|8@0+ (1,0) [0|255] "" XXX
@@ -152,13 +152,14 @@ CM_ SG_ 161 STEERING_ANGLE "magnitude, side in STEERING_DIRECTION";
 CM_ SG_ 161 STEERING_RATE "magnitude, side in RATE_DIRECTION (0 left, 3 right)";
 CM_ SG_ 161 AP_CANCEL_COMMAND "the stalk's UP detent; a light UP only sets GEAR_STALK STALK_UP";
 CM_ SG_ 161 AP_ENABLE_COMMAND "the stalk's DOWN detent; what engages the car's own ACC";
+CM_ SG_ 181 CRC "xor 0xFB";
 CM_ SG_ 181 GAS_PEDAL_CMD "about 3.5% at idle, for the engine";
 CM_ SG_ 181 GAS_PEDAL_USER "the driver's foot, 0 when it is off the pedal";
-CM_ SG_ 199 CRC "xor 0x22 (nGoline: 4000 of 4000 frames), not checked yet";
+CM_ SG_ 199 CRC "xor 0x22";
 CM_ SG_ 199 GEAR_STALK_POSITION "each of the DOWN, UP and FURTHER bits comes with its complement 4 bits below";
 CM_ SG_ 199 STALK_FURTHER "the hard detent, either way";
 CM_ SG_ 259 SPEED "as the cluster shows it";
-CM_ SG_ 288 CRC "no constant xor found on the MK4 (0xEE on the MK3)";
+CM_ BO_ 288 "no CRC nor counter, unlike on the MK3";
 CM_ SG_ 299 CRC_COUNTER "xor 0x9B";
 CM_ SG_ 299 CRC_STEER "xor 0x34";
 CM_ SG_ 299 COUNTER_2 "always equal to COUNTER_1";
@@ -175,7 +176,7 @@ CM_ SG_ 323 GAS_CMD "0 whenever the camera does not accelerate";
 CM_ SG_ 323 BRAKE_GAS_STATE "0 brake, 0x80000 gas. The powertrain takes brake or gas, and regenerates, from this and BRAKE_GAS_STATE_2, not from BRAKE_OR_GAS_REQ.";
 CM_ SG_ 323 BRAKE_GAS_STATE_2 "0x1FFFC brake, 0x1FFFE gas";
 CM_ SG_ 323 SPEED_REAL "meaning unconfirmed: it follows the speed on some cars and not on others";
-CM_ SG_ 327 A_CRC_X61 "xor 0x61";
+CM_ SG_ 327 A_CRC_X61 "xor 0xCE, despite the name";
 CM_ SG_ 327 B_CRC_X61 "xor 0x61";
 CM_ SG_ 327 A_RX_STEER_REQUESTED "1 while the EPS follows STEER_CMD, 2 while it does not. Also 2 for ~1 s after a touch of the wheel, so no fault by itself.";
 CM_ SG_ 327 EPS_FAULT_PERMANENT "comes and goes in normal driving, a fault only when it holds";

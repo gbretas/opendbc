@@ -3,7 +3,7 @@ from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.gwm.values import DBC, CAR
-from opendbc.car.gwm.gwmcan import GWM_RX_COUNTER
+from opendbc.car.gwm.gwmcan import GWM_MK4_RX_COUNTER
 from opendbc.car.gwm.mk4_stalk import Mk4StalkGestures, mk4_stalk_cancel
 import copy
 
@@ -173,7 +173,7 @@ class CarState(CarStateBase):
       engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
                                           brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
                                           cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
-                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
+                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_MK4_RX_COUNTER))
 
       # a click is one frame
       raw_speed_up = int(bool(cp.vl["WHEEL_ACC_BUTTONS"]["AP_INCREASE_SPEED_COMMAND"])

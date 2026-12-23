@@ -326,16 +326,16 @@ def gwm_basic_chksum_for_0x12B(d: bytearray) -> int:
 
 
 # The RX-checked messages' CRCs as the panda checks them (safety/modes/gwm.h gwm_compute_checksum):
-# address -> (first covered byte, xor_out); each CRC sits in the byte before the 7 bytes it covers.
-GWM_RX_CRC = {0xA1: (1, 0x2D), 0x13B: (1, 0x7F), 0x147: (9, 0x61), 0x60: (9, 0x95), 0x120: (1, 0xEE)}
-GWM_MK3_ONLY = 0x120  # BRAKE2: neither checked on the MK4
-# those whose counter the panda checks on the MK4 too; on the MK3 it checks them all
-GWM_RX_COUNTER = frozenset({0xA1, 0x13B})
+# (address, CRC byte) -> xor_out; each CRC covers the 7 bytes after it.
+GWM_RX_CRC = {(0xA1, 0): 0x2D, (0x13B, 0): 0x7F, (0x13B, 40): 0x1A, (0x147, 8): 0x61, (0x60, 8): 0x95, (0x120, 0): 0xEE,
+              (0xC7, 0): 0x22, (0xB5, 24): 0xFB}
+# those whose counter the panda checks on the MK4; on the MK3 it checks them all
+GWM_MK4_RX_COUNTER = frozenset({0xA1, 0x13B, 0xC7, 0xB5})
 
 
 def gwm_checksum(address: int, sig, d: bytearray) -> int:
-  start, xor_out = GWM_RX_CRC[address]
-  return checksum(d[start:start + 7], xor_out)
+  crc_byte = sig.start_bit // 8
+  return checksum(d[crc_byte + 1:crc_byte + 8], GWM_RX_CRC[(address, crc_byte)])
 
 
 def gwm_setup_signal(sig, dbc_name: str, line_num: int) -> None:
