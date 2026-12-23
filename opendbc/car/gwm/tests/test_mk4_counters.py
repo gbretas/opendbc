@@ -36,7 +36,7 @@ class TestMk4Counters(unittest.TestCase):
   def test_inactive_long_is_the_idle_camera_frame(self):
     # with its ACC off the camera sends gas 0 and BRAKE_CMD -41: nothing to change, so the frame goes byte for byte
     stock = bytearray(range(64))
-    stock[9], stock[13], stock[27], stock[28] = 8, 140, 0, 192
+    stock[9], stock[13], stock[27], stock[28] = 8, 140, 0, 0
     stock[8], stock[24] = gwmcan.checksum(stock[9:16], 0xEF), gwmcan.checksum(stock[25:32], 0x87)
     self.assertEqual(gwmcan.create_longitudinal_command_mk4(CAN, bytes(stock), 0.5, False, False, False, False)[1], bytes(stock))
 

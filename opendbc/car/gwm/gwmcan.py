@@ -20,6 +20,7 @@ REQ_GAS = 12
 REQ_BRAKE = 13
 REQ_HOLD = 25  # MK4: the brake at a standstill
 GAS_MAX = 4577
+MK4_GAS_COAST = 192  # GAS_CMD at 0 m/s^2, as on the MK3; without gas the MK4 camera sends 0
 BRAKE_MAX = 107
 BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) where braking starts; the MK4 camera sends -41 whenever it does not brake
 
@@ -130,7 +131,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     byte 12 bit 5               STANDSTILL
     byte 13                     BRAKE_CMD, offset -181
     byte 14                     SPEED_REAL, `speed_real` where the camera sends 0
-    bytes 27-28 low 13 bits     GAS_CMD, offset -192
+    bytes 27-28 low 13 bits     GAS_CMD, 0 unless a gas request
     bytes 29-31 (20 bits)       BRAKE_GAS_STATE
     bytes 8, 24                 CRC of the 7 bytes that follow
 
@@ -144,7 +145,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     if braking:
       brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
     else:
-      gas_cmd = round(np.interp(accel, [0., 1.], [0, GAS_MAX]))
+      gas_cmd = MK4_GAS_COAST + round(np.interp(accel, [0., 1.], [0, GAS_MAX]))
     b[9] = (b[9] & 0xE0) | (REQ_GAS if not braking else REQ_HOLD if hold else REQ_BRAKE)
     b[10:12] = b"\x7F\xFF"
     b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)
@@ -152,9 +153,8 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     b[29:31] = b"\x00\x00" if regen else b"\x80\x00"
     b[31] &= 0x0F
   b[13] = brake_cmd + 181
-  gas_raw = gas_cmd + 192
-  b[27] = (b[27] & 0xE0) | (gas_raw >> 8)
-  b[28] = gas_raw & 0xFF
+  b[27] = (b[27] & 0xE0) | (gas_cmd >> 8)
+  b[28] = gas_cmd & 0xFF
   b[8] = checksum(b[9:16], 0xEF)
   b[24] = checksum(b[25:32], 0x87)
   return 0x143, bytes(b), CAN.main

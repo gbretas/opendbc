@@ -84,7 +84,7 @@ BO_ 323 ACC_CMD: 64 XXX
  SG_ CRC_2 : 135|8@0+ (1,0) [0|255] "" XXX
  SG_ COUNTER_2 : 187|4@0+ (1,0) [0|14] "" XXX
  SG_ CRC_ACC : 199|8@0+ (1,0) [0|255] "" XXX
- SG_ GAS_CMD : 220|13@0+ (1,-192) [-192|7999] "" XXX
+ SG_ GAS_CMD : 220|13@0+ (1,0) [0|8191] "" XXX
  SG_ BRAKE_GAS_STATE : 239|20@0+ (1,0) [0|1048575] "" XXX
  SG_ COUNTER_ACC : 251|4@0+ (1,0) [0|14] "" XXX
  SG_ FRESHNESS : 455|16@0+ (1,0) [0|65535] "" XXX
@@ -174,7 +174,7 @@ CM_ SG_ 323 CRC_BRAKE "xor 0xEF";
 CM_ SG_ 323 CRC_2 "xor 0x8A";
 CM_ SG_ 323 CRC_ACC "xor 0x87";
 CM_ SG_ 323 BRAKE_CMD "-41 whenever the camera does not brake, lower brakes";
-CM_ SG_ 323 GAS_CMD "0 whenever the camera does not accelerate";
+CM_ SG_ 323 GAS_CMD "0 whenever the camera does not accelerate, unlike the MK3's 192";
 CM_ SG_ 323 BRAKE_GAS_STATE "0 brake, 0x80000 gas. The powertrain takes brake or gas, and regenerates, from this and BRAKE_GAS_STATE_2, not from BRAKE_OR_GAS_REQ.";
 CM_ SG_ 323 BRAKE_GAS_STATE_2 "0x1FFFC brake, 0x1FFFE gas";
 CM_ SG_ 323 SPEED_REAL "meaning unconfirmed: it follows the speed on some cars and not on others";

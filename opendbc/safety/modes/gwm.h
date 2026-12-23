@@ -242,7 +242,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   };
 
   static const LongitudinalLimits GWM_MK4_LONG_LIMITS = {
-    .max_gas = 4577,
+    .max_gas = 4769,
     .min_gas = 0,
     .inactive_gas = 0,
     .max_brake = 66,
@@ -288,9 +288,10 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, GWM_LONG_CONTROL, GWM_MAIN_BUS)) {
     const LongitudinalLimits limits = safety_setup.gwm_mk4 ? GWM_MK4_LONG_LIMITS : GWM_LONG_LIMITS;
-    // counts below the released brake, what the camera sends whenever it does not brake: byte 181 on the MK3, 140 on the MK4
+    // both counted from what the camera sends whenever it does neither: brake byte 181 on the MK3 and 140 on the MK4, lower
+    // brakes; gas 192 on the MK3 and 0 on the MK4
     int brake = (safety_setup.gwm_mk4 ? 140 : 181) - (int)msg->data[13];
-    int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
+    int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], safety_setup.gwm_mk4 ? 0 : 192);
     violation = longitudinal_brake_checks(brake, limits) || longitudinal_gas_checks(gas, limits) || (brake < 0);
 
     // gas and brake each only with its own BRAKE_OR_GAS_REQ, so never both, and neither while steering only

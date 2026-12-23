@@ -48,16 +48,16 @@ class TestMk4LongDither(unittest.TestCase):
     self.assertFalse(self.cc.brake_mode)
     self.assertEqual(self._run([-0.01]), [False])
 
-  def test_gas_mode_in_band_sends_zero_gas(self):
-    # inside the band the frame is gas mode with GAS_CMD 0, the frame already sent at accel == 0
+  def test_gas_mode_in_band_coasts(self):
+    # inside the band the frame is gas mode at MK4_GAS_COAST, the frame already sent at accel == 0
     CAN = gwmcan.CanBus(None, fingerprint={0: {}, 1: {}, 2: {}})
 
     def frame(accel, braking):
       d = gwmcan.create_longitudinal_command_mk4(CAN, bytes(64), accel, active=True, standstill=False, regen=False, braking=braking)[1]
-      return d[9], 181 - d[13], (((d[27] & 0x1F) << 8) | d[28]) - 192  # REQ, brake_raw, gas_raw (as gwm.h)
+      return d[9], 181 - d[13], ((d[27] & 0x1F) << 8) | d[28]  # REQ, brake_raw, gas
 
     self.assertEqual(frame(-0.01, False), frame(0.0, False))
-    self.assertEqual(frame(-0.01, False), (12, 41, 0))
+    self.assertEqual(frame(-0.01, False), (12, 41, gwmcan.MK4_GAS_COAST))
 
 
 if __name__ == "__main__":

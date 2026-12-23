@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
-from opendbc.car.gwm.gwmcan import checksum
+from opendbc.car.gwm.gwmcan import MK4_GAS_COAST, checksum
 from opendbc.car.gwm.interface import CarInterface
 from opendbc.car.gwm.values import CAR
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -17,7 +17,7 @@ REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
 
 class AccCmd(NamedTuple):
   request: int
-  gas: int      # GAS_CMD
+  gas: int      # GAS_CMD, on a gas request above MK4_GAS_COAST
   brake: int    # counts below the released brake
   standstill: bool
   brake_state: bool
@@ -41,7 +41,7 @@ class LongSim:
 
   def camera_frame(self, request, speed_real):
     dat = bytearray(64)
-    dat[9], dat[13], dat[14], dat[27], dat[28] = request, 140, speed_real, 192 >> 8, 192 & 0xFF
+    dat[9], dat[13], dat[14], dat[27], dat[28] = request, 140, speed_real, 0, 0
     dat[56:] = self.frame.to_bytes(8, "big")  # freshness value and MAC
     return bytes(dat)
 
@@ -75,7 +75,8 @@ class LongSim:
   @staticmethod
   def decode(dat):
     assert (dat[12] >> 7) == (dat[29] >> 7)
-    return AccCmd(dat[9] & 0x1F, ((dat[27] & 0x1F) << 8 | dat[28]) - 192, 140 - dat[13], bool(dat[12] & 0x20), not dat[29] & 0x80, dat[14])
+    request, gas = dat[9] & 0x1F, (dat[27] & 0x1F) << 8 | dat[28]
+    return AccCmd(request, gas - MK4_GAS_COAST if request == REQ_GAS else gas, 140 - dat[13], bool(dat[12] & 0x20), not dat[29] & 0x80, dat[14])
 
 
 DRIVER = {"brake": {"brake": True}, "gas": {"gas": True}, "UP": {"stalk": STALK_UP}}
