@@ -308,6 +308,11 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     violation |= !brake_request && GET_BIT(msg, 101U);
   }
 
+  // the stalk to the camera: a cancel and no other button
+  if (msg_matches(msg, GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS)) {
+    violation = (msg->data[5] != 0x40U) || (msg->data[6] != 0U);
+  }
+
   // set speed up: only that bit, only to the camera and only while controls are allowed
   if (msg_matches(msg, GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS)) {
     bool up_click = msg->data[2] == 0x10U;

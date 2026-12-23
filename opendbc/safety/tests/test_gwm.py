@@ -134,6 +134,16 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     self._rx(self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1}))
     self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_only_a_cancel_goes_to_the_camera(self):
+    # and no other button with it (bytes 5 and 6), engaged or not
+    cancel = bytes(self.packer.make_can_msg("STEER_AND_AP_STALK", 2, {"STEERING_ANGLE": 30, "AP_CANCEL_COMMAND": 1})[1])
+    for allowed in (True, False):
+      self.safety.set_controls_allowed(allowed)
+      for byte, only in ((5, 0x40), (6, 0)):
+        for value in range(256):
+          msg = common.make_msg(2, 0xA1, 8, dat=cancel[:byte] + bytes([value]) + cancel[byte + 1:])
+          self.assertEqual(value == only, self._tx(msg), f"{byte=} {value=:#x}")
+
   def test_config_per_flag(self):
     # RX checks: 10 shared, + GEAR_STALK and GAS_PEDAL on the MK4. TX: 4 lateral msgs, + longitudinal,
     # ACC cluster and set-speed click with LONG_CONTROL (debug builds only; release panda builds never set it)

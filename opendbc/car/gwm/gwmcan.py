@@ -215,31 +215,12 @@ def create_wheel_touch_mk4(CAN: CanBus, eps_stock_raw: bytes, spoof_torque: int)
   return 0x147, bytes(b), CAN.camera
 
 
-def create_buttons_command(packer, CAN: CanBus, counter, stock_msg, cancel_command=False):
-  # AP_DECREASE_SPEED_COMMAND / AP_INCREASE_SPEED_COMMAND only exist on the MK3
-  # STEER_AND_AP_STALK DBC, not MK4. Reading them unconditionally raised KeyError on MK4
-  # and CRASHED the card daemon the first time openpilot sent a cancel (red screen, could
-  # not re-engage). Guard with `if s in stock_msg` so MK4 skips the missing signals while
-  # MK3 (which has all of them) is unchanged.
-  values = {s: stock_msg[s] for s in [
-    "STEERING_ANGLE",
-    "STEERING_DIRECTION",
-    "STEERING_RATE",
-    "RATE_DIRECTION",
-    "AP_ENABLE_COMMAND",
-    "AP_DECREASE_SPEED_COMMAND",
-    "AP_INCREASE_SPEED_COMMAND",
-    "AP_REDUCE_DISTANCE_COMMAND",
-    "AP_INCREASE_DISTANCE_COMMAND",
-  ] if s in stock_msg}
-
-  values |= {
-    "AP_CANCEL_COMMAND":  stock_msg["AP_CANCEL_COMMAND"] or cancel_command,
-    "COUNTER": counter,
-  }
-
-  # CRC_X2D: the packer's GWM checksum state fills it (opendbc/can/dbc.py)
-  return packer.make_can_msg('STEER_AND_AP_STALK', CAN.camera, values)
+def create_cancel_command(packer, CAN: CanBus, stock_values):
+  """The steering column's frame to the camera, one counter step on, with the stalk's cancel as its only button."""
+  values = {s: stock_values[s] for s in ("STEERING_ANGLE", "STEERING_DIRECTION", "STEERING_RATE", "RATE_DIRECTION")}
+  values |= {"AP_CANCEL_COMMAND": 1, "COUNTER": next_counter(stock_values["COUNTER"])}
+  # the packer fills CRC_X2D (opendbc/can/dbc.py)
+  return packer.make_can_msg("STEER_AND_AP_STALK", CAN.camera, values)
 
 
 def create_hud_command(packer, CAN: CanBus, hud_stock_values, steer_required: bool):

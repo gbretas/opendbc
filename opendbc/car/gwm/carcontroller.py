@@ -360,16 +360,8 @@ class CarController(CarControllerBase):
     if self.is_mk4:
       lat_active = self.rearm_eps(CC, CS, lat_active)
 
-    # Increment counter so cancel is prioritized even without openpilot longitudinal
     if CC.cruiseControl.cancel:
-      counter = gwmcan.next_counter(CS.steer_and_ap_stalk_msg['COUNTER'])
-      can_sends.append(gwmcan.create_buttons_command(
-        self.packer,
-        self.CAN,
-        counter,
-        CS.steer_and_ap_stalk_msg,
-        cancel_command=True,
-      ))
+      can_sends.append(gwmcan.create_cancel_command(self.packer, self.CAN, CS.steer_and_ap_stalk_msg))
 
     if self.CP.steerControlType == SteerControlType.angle:
       # MK4: one STEER_CMD out per camera STEER_CMD in. The frame carries the camera's freshness value and MAC, and the EPS
