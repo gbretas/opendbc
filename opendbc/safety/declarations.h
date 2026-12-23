@@ -345,7 +345,7 @@ typedef struct {
 
   bool gwm_brake;
   bool gwm_gas_pedal_brake;
-  bool gwm_gear_stalk_detent_prev;
+  bool gwm_gear_stalk_released;  // seen off the detent since the last one
   bool gwm_flex_lat_only;     // Flex: armed by a gentle DOWN, steering only
   bool gwm_flex_pull_gentle;  // Flex: the current pull went through the gentle DOWN
   bool gwm_flex_pull_detent;  // Flex: the current pull reached the detent

@@ -259,6 +259,19 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
   SAFETY_MODEL = CarParams.SafetyModel.gwm
   SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
+  def setUp(self):
+    super().setUp()
+    self._rx(self._gear_stalk_msg(False))
+
+  def test_a_lever_at_the_detent_from_the_start_does_not_engage(self):
+    self._reset_safety_hooks()
+    for _ in range(3):
+      self._rx(self._gear_stalk_msg(True))
+      self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._gear_stalk_msg(False))
+    self._rx(self._gear_stalk_msg(True))
+    self.assertTrue(self.safety.get_controls_allowed())
+
   def _gear_stalk_msg(self, detent):
     return self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": STALK_DETENT if detent else STALK_REST})
 

@@ -197,11 +197,11 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     uint8_t position = msg->data[1];
     if (gwm_gear_stalk_code(position)) {
       bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
-      if (stalk_detent && !safety.gwm_gear_stalk_detent_prev && !safety.brake_pressed) {
+      if (stalk_detent && safety.gwm_gear_stalk_released && !safety.brake_pressed) {
         enter_controls();
         safety.gwm_flex_lat_only = false;
       }
-      safety.gwm_gear_stalk_detent_prev = stalk_detent;
+      safety.gwm_gear_stalk_released = !stalk_detent;
 
       if (safety_setup.gwm_flex_engage) {
         if (stalk_detent) {
