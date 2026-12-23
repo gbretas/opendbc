@@ -88,10 +88,10 @@ def get_signal_range(signal):
 
 
 class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, common.LongitudinalGasBrakeSafetyTest):
-  # steer, long, wheel touch, cancel, HUD, ACC cluster, set-speed click
-  TX_MSGS = [[0x12B, 0], [0x143, 0], [0x147, 2], [0xA1, 2], [0x23D, 0], [0x2AB, 0], [0x254, 2]]
-  RELAY_MALFUNCTION_ADDRS = {0: (0x12B, 0x143, 0x23D, 0x2AB), 2: (0x147,)}
-  FWD_BLACKLISTED_ADDRS = {0: [0x147], 2: [0x12B, 0x143, 0x23D, 0x2AB]}
+  # steer, long, wheel touch, cancel, HUD. The camera's 0x2AB has to reach the cluster: openpilot does not send it on the MK3
+  TX_MSGS = [[0x12B, 0], [0x143, 0], [0x147, 2], [0xA1, 2], [0x23D, 0]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x12B, 0x143, 0x23D), 2: (0x147,)}
+  FWD_BLACKLISTED_ADDRS = {0: [0x147], 2: [0x12B, 0x143, 0x23D]}
 
   MAX_RATE_UP = 4
   MAX_RATE_DOWN = 6
@@ -145,10 +145,10 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
           self.assertEqual(value == only, self._tx(msg), f"{byte=} {value=:#x}")
 
   def test_config_per_flag(self):
-    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + longitudinal,
-    # ACC cluster and set-speed click with LONG_CONTROL (debug builds only; release panda builds never set it)
+    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + with LONG_CONTROL (debug builds only; release panda
+    # builds never set it) longitudinal, and on the MK4 the ACC cluster and the set-speed click
     long, mk4 = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.MK4
-    for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 7), (mk4, 9, 4), (long | mk4, 9, 7)):
+    for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 5), (mk4, 9, 4), (long | mk4, 9, 7)):
       self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
       cfg = self.safety.safety_a.setup.current_safety_config
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")

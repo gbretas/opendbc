@@ -350,8 +350,16 @@ static safety_config gwm_init(uint16_t param) {
     {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},  // Steering command
     {GWM_LONG_CONTROL, GWM_MAIN_BUS, 64, .check_relay = true},  // Longitudinal control message from camera
     {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
-    {GWM_CRUISE, GWM_MAIN_BUS, 64, .check_relay = true},  // ACC cluster set-speed / follow dashes
-    {GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS, 8, .check_relay = false},  // MK4: set-speed UP click to camera
+  };
+
+  static const CanMsg GWM_MK4_LONG_TX_MSGS[] = {
+    {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
+    {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera
+    {GWM_STEER_CMD, GWM_MAIN_BUS, 64, .check_relay = true},  // Steering command
+    {GWM_LONG_CONTROL, GWM_MAIN_BUS, 64, .check_relay = true},  // Longitudinal control message from camera
+    {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
+    {GWM_CRUISE, GWM_MAIN_BUS, 64, .check_relay = true},  // ACC cluster set speed and follow dashes
+    {GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS, 8, .check_relay = false},  // Set speed up click to camera
   };
 
   // CRCs and counters verified on three MK3s
@@ -389,6 +397,10 @@ static safety_config gwm_init(uint16_t param) {
                                                       BUILD_SAFETY_CFG(gwm_rx_checks, GWM_TX_MSGS);
   if (safety_setup.gwm_mk4) {
     SET_RX_CHECKS(gwm_mk4_rx_checks, ret);
+    // cppcheck-suppress knownConditionTrueFalse
+    if (safety_setup.gwm_longitudinal) {
+      SET_TX_MSGS(GWM_MK4_LONG_TX_MSGS, ret);
+    }
   }
   return ret;
 }
