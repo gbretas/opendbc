@@ -1,6 +1,6 @@
 """MK4 set-speed sync: the cluster shows the camera's own set speed (0x2AB passed through untouched), which only moves
 5 km/h per wheel-scroll click. After openpilot raises its set speed on a gas-pedal release, UP clicks (0x254) are sent
-to the camera until it catches up (route 1e8: the cluster kept the old value).
+to the camera until it catches up.
 """
 import unittest
 from types import SimpleNamespace
@@ -89,7 +89,7 @@ class TestMk4SpeedSync(unittest.TestCase):
     self.assertEqual((self.clicks, self.cam), (0, 60))
 
   def test_wheel_up_then_down_before_openpilot_follows(self):
-    # Terra T1: UP at 0 s, DOWN at 0.45 s: the camera is back at 60 before openpilot's delayed UP reaches 65
+    # UP at 0 s, DOWN at 0.45 s: the camera is back at 60 before openpilot's delayed UP reaches 65
     self._synced(60)
     self.cam = 65
     self._run(60, 25)
@@ -100,7 +100,7 @@ class TestMk4SpeedSync(unittest.TestCase):
     self.assertEqual((self.clicks, self.cam), (0, 60))
 
   def test_wheel_up_during_a_sync_keeps_it_going(self):
-    # Terra X2: gas raise 60 -> 100, camera caught up to 85, then the driver scrolls UP: camera +5 first, openpilot
+    # gas raise 60 -> 100, camera caught up to 85, then the driver scrolls UP: camera +5 first, openpilot
     # 100 -> 105 ~0.5 s later; the sync must continue to 105
     self._synced(60)
     self._gas(60)
@@ -112,7 +112,7 @@ class TestMk4SpeedSync(unittest.TestCase):
     self.assertEqual(self.cam, 105)
 
   def test_engage_right_after_gas_while_disengaged_does_not_click(self):
-    # Neon X3: accelerate on the gas while disengaged (set speed hidden), engage within the gas window at a higher
+    # accelerate on the gas while disengaged (set speed hidden), engage within the gas window at a higher
     # speed: the re-initialized set speed is not a gas raise
     self._synced(60)
     self._run(0, 100, gas=True, long_active=False, state=AVAILABLE)
@@ -160,7 +160,7 @@ class TestMk4SpeedSync(unittest.TestCase):
       self.assertEqual(self.clicks, 0, kw)
 
   def test_wheel_down_during_a_sync_keeps_syncing(self):
-    # Neon S1: the camera drops 5 first, openpilot 0.5 s later; that lower target is no rise, but the camera is still behind
+    # the camera drops 5 first, openpilot 0.5 s later; that lower target is no rise, but the camera is still behind
     self._synced(60)
     self._gas(60)
     self._run(100, MK4_SPEED_SYNC_GAP_FRAMES * 3)
@@ -170,7 +170,7 @@ class TestMk4SpeedSync(unittest.TestCase):
     self.assertEqual(self.cam, 95)
 
   def test_gas_tap_during_a_sync_keeps_syncing(self):
-    # Neon S1: longActive comes back a frame or two after the pedal; those frames must not drop the sync
+    # longActive comes back a frame or two after the pedal; those frames must not drop the sync
     self._synced(60)
     self._gas(60)
     self._run(100, MK4_SPEED_SYNC_GAP_FRAMES * 3)

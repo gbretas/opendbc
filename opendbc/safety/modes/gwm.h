@@ -13,34 +13,25 @@
 #define GWM_LONG_CONTROL        0x143U // TX from OP to PCM
 #define GWM_BLIND_SPOT          0x16FU
 #define GWM_HUD                 0x23DU
-#define GWM_GEAR_STALK          0xC7U  // RX, MK4 op-cruise: DOWN detent lever gesture (arms controls)
-// GEAR_STALK_POSITION (byte 1) as the lever sends it: each bit with its complement (carstate's MK4_STALK_CODES). 0xC7's
-// CRC algorithm is unknown and its counter is not checked, so a byte the lever never sends changes nothing but UP
+#define GWM_GEAR_STALK          0xC7U  // RX, MK4: gear stalk
+// GEAR_STALK_POSITION (byte 1), as the lever sends it: each bit with its complement
 #define GWM_GEAR_STALK_REST        0x0FU
 #define GWM_GEAR_STALK_GENTLE      0x4BU
 #define GWM_GEAR_STALK_DETENT      0x5AU
 #define GWM_GEAR_STALK_UP          0x2DU
 #define GWM_GEAR_STALK_FURTHER_UP  0x3CU
-#define GWM_GAS_PEDAL           0xB5U  // RX, MK4: driver gas pedal (GAS_PEDAL_USER); 0x60 GAS_POSITION stays 0 on MK4
-#define GWM_WHEEL_ACC_BUTTONS   0x254U // TX to CAMERA, MK4: wheel-scroll UP click so the camera set speed follows openpilot
+#define GWM_GAS_PEDAL           0xB5U  // RX, MK4: gas pedal
+#define GWM_WHEEL_ACC_BUTTONS   0x254U // TX to CAMERA, MK4: set speed up
 
 // CAN bus
 #define GWM_MAIN_BUS    0U
 #define GWM_CAMERA_BUS  2U
 
-// Mode state (safety_setup, set in gwm_init from the safety param):
-//   gwm_op_cruise      MK4 owns its own cruise loop (FLAG_GWM_OP_CRUISE): arm controls on the DOWN-detent stalk gesture
-//                      (GWM_GEAR_STALK) instead of the FURTHER_DOWN-only msg 161 bit47.
-//   gwm_angle_control  MK4 steers by angle (FLAG_GWM_ANGLE_CONTROL): STEER_CMD carries a 14-bit angle at bytes 17-18
-//                      instead of the MK3 10-bit torque at bytes 12-13.
-//   gwm_flex_engage    "Flex" engage mode (FLAG_GWM_FLEX_ENGAGE, MK4 op-cruise only): a gentle DOWN released short of the
-//                      detent arms steering only, a detent steering + ACC. In the default mode only the detent arms.
-// Both modes only change how controls start. The brake (generic_rx_checks), any stalk UP and a 0xA1 cancel end all of
-// them, and they come back only on a new gesture that ends with the brake up: controls are never allowed with it down.
-// The pull rules here are coarse: carstate's (mk4_stalk) are strictly narrower (moving, in D, no brake or cancel anywhere
-// in the card step) and read the same frames (same length, CRC and counter checks).
-// Runtime state (safety, zeroed on every mode change):
-//   gwm_flex_lat_only  the current engagement came from a gentle DOWN: gwm_tx_hook rejects active longitudinal
+// The MK4 differs from the MK3 in two flags:
+//   gwm_op_cruise      controls start on the DOWN detent of the gear stalk, not on 0xA1
+//   gwm_angle_control  STEER_CMD carries an angle, not a torque
+// gwm_flex_engage adds a second gesture: a gentle DOWN released before the detent starts controls for steering only
+// (gwm_flex_lat_only). In every mode the brake, any UP and a 0xA1 cancel end all of it, until a new gesture with the brake up.
 
 // Every 8-byte block of a message carries its own CRC8 (poly 0x1D, first byte) and 0-14 counter (last byte, low nibble).
 // GWM_RX_STEER_RELATED and GWM_GAS are checked on block B (bytes 8-15), where the EPS torque and gas signals used below
@@ -108,8 +99,7 @@ static bool gwm_gear_stalk_code(uint8_t position) {
 }
 
 static void gwm_rx_hook(const CANPacket_t *msg) {
-  // GAS_POSITION (MK3). MK4 never fills it (routes 1d4/1e8/1ec: always 0); its pedal is GAS_PEDAL_USER on 0xB5
-  // byte 30, the signal carstate uses (100 Hz, matches carState.gasPressed frame for frame).
+  // the MK4 leaves the MK3's gas signal at 0
   if (!safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GAS, GWM_MAIN_BUS)) {
     safety.gas_pressed = msg->data[9] > 0U;
   }
@@ -132,8 +122,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     safety.brake_pressed = GET_BIT(msg, 11U);
   }
 
-  // EPS motor torque (MK3 B_RX_EPS_TORQUE), for the MK3 torque limits only: the MK4 steers by angle and its DBC has
-  // no such signal there (those bits are unmodeled on the MK4)
+  // EPS torque, for the MK3's torque limits
   if (!safety_setup.gwm_angle_control && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
     int torque_meas_new = to_signed((((uint32_t)msg->data[13] & 0x7U) << 8) | msg->data[14], 11) + 548;
     update_sample(&safety.torque_meas, torque_meas_new);
@@ -146,8 +135,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   // state machine to enter and exit controls for button enabling
   if (msg_matches(msg, GWM_ADAS_ACTIVATION, GWM_MAIN_BUS)) {
     if (safety_setup.gwm_angle_control) {
-      // STEERING_ANGLE (13|13@0+, 0.1 deg) is an unsigned magnitude; STEERING_DIRECTION (bit 16) gives the side.
-      // Stored in 0.1 deg units to match the STEER_CMD angle command scale.
+      // magnitude and direction, 0.1 deg
       uint32_t angle_raw = (((uint32_t)msg->data[1] & 0x3FU) << 7) | ((uint32_t)msg->data[2] >> 1);
       int angle_meas_new = (int)angle_raw;
       if ((msg->data[2] & 0x01U) != 0U) {
@@ -178,14 +166,12 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
 
   // MK4 op-cruise: the gear stalk starts controls, only with the brake up, and any UP ends them
   if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
-    // Any stalk UP turns everything off, as in carstate (mk4_stalk_cancel): a light tap sets only STALK_UP, the
-    // 0xA1 cancel bit needs the UP detent (route 1b9).
+    // a light UP does not set the 0xA1 cancel
     bool stalk_up = GET_BIT(msg, 13U);
     if (stalk_up) {
       exit_controls();
     }
-    // a byte the lever never sends is no detent, and no release of a held one: a corrupt sample inside a detent held
-    // past the brake release must not make the next detent frame a fresh edge
+    // the CRC is not checked: any other byte is neither a detent nor a release
     uint8_t position = msg->data[1];
     if (gwm_gear_stalk_code(position)) {
       bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
@@ -256,8 +242,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, GWM_STEER_CMD, GWM_MAIN_BUS)) {
     if (safety_setup.gwm_angle_control) {
-      // MK4: 14-bit angle command (STEER_REQUEST 143|14@0+, factor 0.1, offset -779.6 deg).
-      // Kept in 0.1 deg units; -7796 recenters the DBC offset so 0 = straight ahead.
+      // 0.1 deg, 0 is straight ahead
       uint32_t desired_angle_raw = (((uint32_t)msg->data[17] << 6) | ((uint32_t)msg->data[18] >> 2)) & 0x3FFFU;
       int desired_angle = from_offset(desired_angle_raw, 7796);
       // EPS_LKAS_ANGLE_ENABLE (byte 21): 0x3F commands the EPS to execute the angle, 0x1F is idle
@@ -295,8 +280,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // MK4 set-speed sync: only the AP_INCREASE_SPEED_COMMAND click (byte2 0x10, all else 0), only to the camera and
-  // only while controls are allowed. Never a decrease, cancel or resume.
+  // set speed up: only that bit, only to the camera and only while controls are allowed
   if (msg_matches(msg, GWM_WHEEL_ACC_BUTTONS, GWM_CAMERA_BUS)) {
     bool up_click = msg->data[2] == 0x10U;
     for (uint32_t i = 0U; i < 8U; i++) {
@@ -328,8 +312,6 @@ static safety_config gwm_init(uint16_t param) {
     {GWM_HUD, GWM_MAIN_BUS, 64, .check_relay = true},  // HUD and dashboard
   };
 
-  // GWM_CRUISE (0x2AB ACC): MK4 OP_CRUISE re-TXes the camera frame onto main for the OEM cluster: untouched while
-  // engaged (its MAC), the follow dashes cleared when not (create_acc_cluster_mk4).
   static const CanMsg GWM_LONG_TX_MSGS[] = {
     {GWM_ADAS_ACTIVATION, GWM_CAMERA_BUS, 8, .check_relay = false},  // Cancel command
     {GWM_RX_STEER_RELATED, GWM_CAMERA_BUS, 64, .check_relay = true},  // EPS steering feedback to camera
@@ -359,8 +341,7 @@ static safety_config gwm_init(uint16_t param) {
     {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
   };
 
-  // OP_CRUISE and ANGLE_CONTROL describe the car (MK4), not an experimental feature: read them in release builds too,
-  // or a release panda would run MK3 torque safety on the MK4 angle command. Only alpha longitudinal stays debug-only.
+  // these describe the car, so release builds read them too
   const uint16_t FLAG_GWM_OP_CRUISE = 2U;
   const uint16_t FLAG_GWM_ANGLE_CONTROL = 4U;
   const uint16_t FLAG_GWM_FLEX_ENGAGE = 8U;

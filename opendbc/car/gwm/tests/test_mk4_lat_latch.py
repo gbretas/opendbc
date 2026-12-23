@@ -30,7 +30,7 @@ class TestMk4LatLatch(unittest.TestCase):
     self.assertFalse(any(self.run_frames(100, req=False)))
 
   def test_hand_over_hand_corner_does_not_regrab(self):
-    # route 201: the driver turns the corner by hand; the torque dips below 130 between hand moves and while unwinding
+    # the driver turns the corner by hand; the torque dips below 130 between hand moves and while unwinding
     self.run_frames(10)
     self.grab()
     out = []
@@ -127,7 +127,7 @@ class TestMk4LatLatch(unittest.TestCase):
     self.assertTrue(self.L.override_active)
 
   def test_highway_release_after_a_correction_frees_the_wheel_at_most_half_a_second(self):
-    # Fable review: the agreement rule used to reload the full 1 s, leaving the wheel free 1 s after the hand let go
+    # the agreement rule used to reload the full 1 s, leaving the wheel free 1 s after the hand let go
     self.grab()
     self.run_frames(OVERRIDE_HOLD_FRAMES + 50, tq=70, cmd=-5., v=100.)  # long correction, hand still on
     out = self.run_frames(MK4_LAT_AGREE_HOLD_FRAMES + 5, tq=0., v=100.)  # hand off

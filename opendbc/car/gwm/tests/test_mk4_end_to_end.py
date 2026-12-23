@@ -1,9 +1,4 @@
-"""MK4 end to end: the real CarInterface.update / apply with capnp structs and packed CAN frames.
-
-Most GWM tests drive one helper on an object built with __new__. The stalk-UP cancel was lost on the road (route 1ec
-74:25, controlsMismatch alarm) by a capnp aliasing bug in the interface wiring that every one of those tests passed;
-these go through the same path card.py does.
-"""
+"""MK4 end to end: the real CarInterface.update / apply with capnp structs and packed CAN frames, the path card.py takes"""
 import random
 import unittest
 
@@ -100,14 +95,14 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.cancel, True) in events)
 
   def test_a_second_detent_after_a_drained_one_is_another_engage(self):
-    # Terra T8: a detent drained with its release, then the next detent: two presses
+    # a detent drained with its release, then the next detent: two presses
     car = self._moving_in_d()
     self._update(*car, ("GEAR_STALK", 0, DETENT), ("GEAR_STALK", 0, REST))
     events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT)))
     self.assertTrue((BT.setCruise, True) in events)
 
   def test_a_gesture_begun_in_neutral_does_not_engage_after_the_shift_to_d(self):
-    # Terra T13 / Astra: DOWN is also the N->D shift; the gear gate holds in every step of the pull, its start included
+    # DOWN is also the N->D shift; the gear gate holds in every step of the pull, its start included
     for end in ({}, DETENT):
       with self.subTest(end=end):
         self._ci()
@@ -123,7 +118,7 @@ class TestMk4EndToEnd(unittest.TestCase):
         self.assertFalse(any(t in (BT.lkas, BT.setCruise) for t, _ in events), events)
 
   def test_a_held_ap_cancel_around_a_detent_does_not_engage(self):
-    # Astra: the panda disarms on every 0xA1 cancel frame; a detent drained with them must not engage openpilot
+    # the panda disarms on every 0xA1 cancel frame; a detent drained with them must not engage openpilot
     car = self._moving_in_d()
     cancel = ("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1})
     self._update(*car, cancel)
@@ -186,7 +181,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return self.packer.make_can_msg(name, 0, values)
 
   def test_a_frame_of_the_wrong_length_is_ignored(self):
-    # Terra T17 / Fable / Astra / Neon: the panda ignores a frame of another length than the DBC's, so carstate must too
+    # the panda ignores a frame of another length than the DBC's, so carstate must too
     # (the CANParser reads it): a short or long 0xC7 with the detent bits engages nothing, one with UP cancels nothing
     car = self._moving_in_d()
     self._update(*car)
@@ -212,7 +207,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return stopped
 
   def test_a_speed_frame_of_the_wrong_length_or_crc_does_not_make_the_car_move(self):
-    # Astra / Terra T17: the panda drops a 0x13B of another length or with a bad CRC; carstate must not read it as moving
+    # the panda drops a 0x13B of another length or with a bad CRC; carstate must not read it as moving
     self._stopped_in_d()
     moving = self._packed("WHEEL_SPEEDS", {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
     detent = self._packed("GEAR_STALK", DETENT)
@@ -225,7 +220,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_a_pull_begun_as_the_car_starts_moving_counts_for_nothing(self):
-    # Astra: moving must hold at the end of the last step too, not only at the end of the pull's first step
+    # moving must hold at the end of the last step too, not only at the end of the pull's first step
     self._stopped_in_d()
     moving = ("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
     events = self._events(self._update(("GEAR_STALK", 0, DETENT), moving))
@@ -247,7 +242,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_a_stop_drained_inside_the_pull_step_counts(self):
-    # Astra (confirmation): every front-wheel sample of the pull's first step, not only the last
+    # every front-wheel sample of the pull's first step, not only the last
     gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
       self._update(self._wheels(2.), gear, ("GEAR_STALK", 0, REST))
@@ -255,7 +250,7 @@ class TestMk4EndToEnd(unittest.TestCase):
                     (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
 
   def test_a_pull_that_reaches_its_detent_at_a_stop_counts_for_nothing(self):
-    # Astra (round 4): [gentle moving][stop + detent][release] engaged on motion checked only at DOWN
+    # [gentle moving][stop + detent][release] engaged on motion checked only at DOWN
     gear = ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
     for _ in range(3):
       self._update(self._wheels(36.), gear, ("GEAR_STALK", 0, REST))
@@ -263,7 +258,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT)), (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
 
   def test_a_malformed_detent_byte_engages_nothing(self):
-    # Astra (round 4): DOWN and FURTHER without their complements is no detent (0xC7's CRC goes unchecked), as in the panda
+    # DOWN and FURTHER without their complements is no detent (0xC7's CRC goes unchecked), as in the panda
     car = self._moving_in_d()
     for position in (0x5B, 0x58, 0x7A, 0xDA, 0x5E):
       self._no_engage((*car, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position})), (*car, ("GEAR_STALK", 0, REST)))
@@ -277,7 +272,7 @@ class TestMk4EndToEnd(unittest.TestCase):
                     (*car, no_brake, ("GEAR_STALK", 0, DETENT)), (*car, no_brake, ("GEAR_STALK", 0, REST)))
 
   def test_a_corrupt_first_down_cannot_hide_a_shift_into_d(self):
-    # Astra (confirmation 2): [N, 5B] [D] x4 [D, 5A] [D, 0F] engaged ACC: the shift's first DOWN was a corrupt byte
+    # [N, 5B] [D] x4 [D, 5A] [D, 0F] engaged ACC: the shift's first DOWN was a corrupt byte
     for first in (0x5B, 0x1A):
       with self.subTest(first=hex(first)):
         self._ci()
@@ -290,7 +285,7 @@ class TestMk4EndToEnd(unittest.TestCase):
         self._no_engage(*steps)
 
   def test_rear_wheels_alone_do_not_make_the_car_move(self):
-    # Astra (confirmation): the rear block's CRC is checked by neither layer, so motion is the front wheels'
+    # the rear block's CRC is checked by neither layer, so motion is the front wheels'
     stopped = self._stopped_in_d()
     for _ in range(3):
       self._update(self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, REST))
@@ -298,7 +293,7 @@ class TestMk4EndToEnd(unittest.TestCase):
                     (self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, REST)))
 
   def test_a_speed_frame_with_a_stuck_counter_does_not_make_the_car_move(self):
-    # Astra (confirmation): the panda drops 0x13B after 5 counters that do not follow; so does the CANParser
+    # the panda drops 0x13B after 5 counters that do not follow; so does the CANParser
     stopped = self._stopped_in_d()
     counter = (self.counters[("WHEEL_SPEEDS", 0)] - 1) % 15
 
@@ -311,7 +306,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((stopped[1], ("GEAR_STALK", 0, DETENT)), (stopped[1], ("GEAR_STALK", 0, REST)))
 
   def test_no_pull_counts_until_the_counter_history_is_clean(self):
-    # Astra (confirmation 2): card's and the panda's counter histories start apart (pandad sets the safety mode after card
+    # card's and the panda's counter histories start apart (pandad sets the safety mode after card
     # starts parsing), so a frame one layer drops the other may use: no pull counts while the parser's is unsettled
     car = self._moving_in_d()
     cancel_clear = ("STEER_AND_AP_STALK", 0, {})
@@ -328,14 +323,14 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertTrue((BT.setCruise, True) in self._events(self._update(*car, cancel_clear, detent)))
 
   def test_neutral_in_the_step_before_the_pull_voids_it(self):
-    # Astra (confirmation): every gear frame of the last step counts too, not only its last
+    # every gear frame of the last step counts too, not only its last
     car = self._moving_in_d()
     self._update(car[0], ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 2}), ("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1}),
                  ("GEAR_STALK", 0, REST))
     self._no_engage((*car, ("GEAR_STALK", 0, DETENT)), (*car, ("GEAR_STALK", 0, REST)))
 
   def test_neutral_drained_between_two_drive_frames_voids_the_pull(self):
-    # Astra / Terra T13: N and back to D in one step is a shift; the gear gate reads every DRIVE_GEAR frame of the step
+    # N and back to D in one step is a shift; the gear gate reads every DRIVE_GEAR frame of the step
     car = self._moving_in_d()
 
     def gear(g):
@@ -345,7 +340,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
   def test_an_earlier_pull_is_not_validated_by_a_later_one_in_the_same_step(self):
-    # Astra / Neon / Terra T18: a pull begun at a stop, then detent, release and a fresh DOWN drained while moving
+    # a pull begun at a stop, then detent, release and a fresh DOWN drained while moving
     stopped = self._stopped_in_d()
     self._update(*stopped, ("GEAR_STALK", 0, GENTLE))
     car = (("WHEEL_SPEEDS", 0, {f"{s}_WHEEL_SPEED": 36. for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}), stopped[1])
@@ -362,7 +357,7 @@ class TestMk4EndToEnd(unittest.TestCase):
                      ("GEAR_STALK", 0, DETENT)))
 
   def test_a_gas_press_drained_with_its_release_is_pressed(self):
-    # Astra / Neon: the panda latches the pedal on every pressed frame, so carstate reads every frame too
+    # the panda latches the pedal on every pressed frame, so carstate reads every frame too
     car = self._moving_in_d()
     ret = self._update(*car, ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 20}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 0}))
     self.assertTrue(ret.gasPressed)
@@ -379,7 +374,7 @@ class TestMk4EndToEnd(unittest.TestCase):
       self.assertNotIn(BT.gapAdjustCruise, [t for t, _ in self._events(ret)])
 
   def test_idle_steer_pair_even_when_the_camera_asserts_0x3f(self):
-    # routes 1d4/1e8/1ec: the camera's own 0x3f, copied with our angle, was blocked by the panda (~700-1000/drive)
+    # the camera's own 0x3f, copied with our angle, was blocked by the panda (~700-1000/drive)
     self._update(("STEER_CMD", 2, {"EPS_LKAS_ANGLE_ENABLE": 0x3F, "EPS_LKAS_ANGLE_CFG": 0xE5}))
     steer = [dat for addr, dat, bus in self._apply(lat_active=False) if addr == 0x12B and bus == 0]
     self.assertEqual(len(steer), 1)
@@ -395,7 +390,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return addr, bytes(dat), 2
 
   def test_each_camera_frame_goes_out_exactly_once(self):
-    # a jittery 50 Hz camera drifting against the 100 Hz loop gives 0, 1 or 2 frames per step: on route 000000c9 (nGoline)
+    # a jittery 50 Hz camera drifting against the 100 Hz loop gives 0, 1 or 2 frames per step: on a real drive
     # sending the last one on every second step repeated and skipped freshness values, and the EPS let go for 10 s
     rng = random.Random(0)
     cam_t, k = 0., 0
@@ -460,7 +455,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     for _ in range(5):
       step(0., True, True)
     # carstate: a 120 nudge toward the left blinker held 0.1 s is steeringPressed (DesireHelper starts the change);
-    # a one-frame blip is not (Fable review), and neither is the same torque against the blinker
+    # a one-frame blip is not, and neither is the same torque against the blinker
     self.assertFalse(step(120., True, True).steeringPressed)
     step(0., True, True)
     self.assertTrue([step(120., True, True).steeringPressed for _ in range(10)][-1])
@@ -488,7 +483,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse(cast(CarController, self.CI.CC).lat_active_out)
 
   def test_authority_byte_waits_for_the_eps_before_ramping(self):
-    # the OEM camera holds 3F/81 until A_RX = 1 (route 1d4--12: 4 frames)
+    # the OEM camera holds 3F/81 until A_RX = 1 (4 frames)
     cfg = []
     for _ in range(10):
       self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 2}))
@@ -508,7 +503,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertEqual(cfg[-1], 0xE5)
 
   def test_authority_byte_ramps_like_the_oem_camera(self):
-    # routes 1d4 12:18 / 1c8 33:34: 0x3F with 0x81 first, then +4 per 20 ms frame to 0xE5; idle drops straight to 0x81
+    # 0x3F with 0x81 first, then +4 per 20 ms frame to 0xE5; idle drops straight to 0x81
     cfg = []
     for _ in range(80):
       self._update(("RX_STEER_RELATED", 0, {"A_RX_STEER_REQUESTED": 1}))
@@ -538,7 +533,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     return held
 
   def test_scroll_pulses_49_ms_apart_are_one_click(self):
-    # route 1f9 188 s: the camera stepped once (55->50) for two pulses 49 ms apart, openpilot twice (55->45)
+    # the camera stepped once (55->50) for two pulses 49 ms apart, openpilot twice (55->45)
     for button in self.SCROLL:
       one = self._scroll_held(button, [1] * 5)
       self.assertEqual(self._scroll_held(button, [1] * 5 + [0] * 5 + [1] * 5), one, button)
@@ -549,12 +544,12 @@ class TestMk4EndToEnd(unittest.TestCase):
       self.assertEqual(self._scroll_held(button, [1] * 5 + [0] * 45 + [1] * 5), one + MK4_CRUISE_LONG_PRESS, button)
 
   def test_click_drained_with_its_release_in_one_step_counts(self):
-    # Neon S4: a click is one 0x254 frame; [1, 0] in one card step read 0 from vl
+    # a click is one 0x254 frame; [1, 0] in one card step read 0 from vl
     for button in self.SCROLL:
       self.assertEqual(self._scroll_held(button, [[1, 0]]), self._scroll_held(button, [1]), button)
 
   def test_click_on_the_frame_the_hold_runs_out_adds_one_step(self):
-    # Neon S5: it reloaded a fresh hold on top of the running press, +4 frames per click until one click made two steps
+    # it reloaded a fresh hold on top of the running press, +4 frames per click until one click made two steps
     for button in self.SCROLL:
       one = self._scroll_held(button, [1])
       self.assertEqual(self._scroll_held(button, [1] + [0] * (one - 1) + [1]), one + MK4_CRUISE_LONG_PRESS, button)
@@ -586,7 +581,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse(any(self._eps_not_obeying(3, 10.0, enabled=False)[1][1:]))
 
   def test_eps_not_obeying_on_the_plan_is_not_a_fault(self):
-    # the spurious highway A_RX=2 (route 103): the wheel stays on the plan
+    # the spurious highway A_RX=2: the wheel stays on the plan
     self._engage()
     self.assertFalse(any(self._eps_not_obeying(MK4_EPS_FAULT_FRAMES * 3, 0.5)[1]))
 

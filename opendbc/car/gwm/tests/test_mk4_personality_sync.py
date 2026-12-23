@@ -16,7 +16,7 @@ CANCEL = CarState.ButtonEvent.Type.cancel
 
 
 class TestAppendButtonEvents(unittest.TestCase):
-  # route 1ec 74:25: the stalk-UP cancel reached openpilot as unknown/released -> controlsMismatch alarm
+  # the stalk-UP cancel reached openpilot as unknown/released -> controlsMismatch alarm
   def _ret(self):
     ret = CarState.new_message()
     ret.buttonEvents = create_button_events(1, 0, {1: CANCEL})

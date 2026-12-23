@@ -1,35 +1,18 @@
-"""MK4 gear-stalk gestures: the DOWN detent engages steering + ACC, any UP turns everything off.
+"""MK4 gear stalk: the DOWN detent engages steering and ACC, any UP or the brake ends both.
 
-A gentle DOWN short of the detent does nothing, so a brush of the lever never engages, and neither does a detent reached
-with the brake down. The brake turns everything off in selfdrived and in the panda.
-
-Two layers judge the stalk, and openpilot's rules are strictly narrower than the panda's, so on the frames both accept
-openpilot is not engaged while the panda refuses it, whatever order the frames come in and however card splits them into
-steps:
-- the panda (safety/modes/gwm.h) keeps the coarse rules: a fresh detent with the brake up arms controls; the brake, any UP
-  or a 0xA1 cancel ends them;
-- carstate judges each card step fail-closed (Mk4StalkGestures): a fresh detent in a pull whose every step was moving
-  (every CRC-checked front-wheel sample of the step and the last of the step before), in D (every gear frame of the step
-  and the last), with no cancel and a clean counter history on 0x13B / 0xA1, and no pressed brake frame in the detent's
-  step nor at the end of the one before.
-Both read the same frames: interface.update drops the frames whose length is not the DBC's (the panda accepts no
-other), and the CANParser drops the RX-checked ones with a bad CRC, or a counter that does not follow on 0x13B / 0xA1,
-as the panda does. The two counter histories start apart (card parses before pandad sets the safety mode, which
-zeroes the panda's), so they can disagree on a frame for a while: no pull counts until the parser's history is clean.
-Not covered, by design (closing them needs openpilot to read the panda's authorization); in each the panda is the one
-refusing, and openpilot raises controlsMismatch after 0.5 s:
-- a bad frame, or a heartbeat drop across a pull held over ~2-3 s, drops the panda's controls but not openpilot's;
-- a frame lost between the panda and card.
+openpilot's rules are stricter than the panda's, so that on the same frames it does not engage while the panda refuses:
+- panda: a fresh detent with the brake up
+- here: also in D and moving through the whole pull, with clean 0x13B / 0xA1 counters. The two counter histories start apart,
+  as card parses before pandad sets the safety mode
+A frame lost between the two can still leave them apart: openpilot then raises controlsMismatch.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable
 
 
-# GEAR_STALK_POSITION as the lever sends it (route fa): each of the DOWN / UP / FURTHER bits comes with its complement.
-# 0xC7's CRC algorithm is unknown and its counter is not checked (in either layer), so a byte the lever never sends
-# is no detent and no release of a held one, here and in the panda (gwm.h); carstate also takes it as DOWN held. Any
-# UP bit still cancels (carstate's `cancel`, the panda's STALK_UP).
+# GEAR_STALK_POSITION as the lever sends it, each bit with its complement. The CRC is not checked, so any other byte counts as
+# DOWN held: neither a detent nor a release.
 MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
 MK4_STALK_CODES = (MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK_UP, MK4_STALK_FURTHER_UP)
 
@@ -38,34 +21,26 @@ class Mk4StalkGestures:
   """One card step of GEAR_STALK frames in bus order -> True on an engage."""
 
   def __init__(self) -> None:
-    # unknown until seen: a lever already held at the first step is no fresh pull, and the brake may have been down
+    # a lever or a brake already held at the start is not a fresh one
     self.down_prev = True
     self.detent_prev = False
-    self.pull_ok = False     # a pull is held, and every step of it so far was moving, in D, with no cancel and clean counters
-    self.brake_prev = True   # the brake at the end of the last step
+    self.pull_ok = False  # every step of the held pull was eligible
+    self.brake_prev = True
 
   def update(self, stalk: Iterable[float], *, brake: bool, brake_last: bool, cancel: bool,
              gear_d: bool, moving: bool, counters_ok: bool) -> bool:
-    """stalk: GEAR_STALK_POSITION per frame of the step, in bus order; brake: any pressed brake frame in it;
-    brake_last: its last brake value; cancel: any UP or 0xA1 cancel in it; gear_d: every gear frame of this step and
-    the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s;
-    counters_ok: the parser's 0x13B / 0xA1 counter histories are clean. DOWN is also the N->D shift: a step out of D
-    voids the pull, its own first step included; so does a step below 0.5 m/s, the detent's own included. A detent
-    keeps the eligibility of its own pull: a later pull in the same step (detent, release, DOWN) does not make it
-    valid."""
-    detent_ok = False  # a fresh detent in this step, from an eligible pull
+    """stalk: GEAR_STALK_POSITION of every frame of the step, in order; brake, cancel: in any frame; brake_last: in the last one"""
+    detent_ok = False
     for position in stalk:
       if position not in MK4_STALK_CODES:
-        # no detent and no release of a held one (detent_prev kept). It counts as DOWN held: it may hide a pull's first
-        # DOWN (the N->D shift), so the next pull needs a valid release first
         self.down_prev = True
         continue
       down = position in (MK4_STALK_GENTLE, MK4_STALK_DETENT)
       detent = position == MK4_STALK_DETENT
       if down and not self.down_prev:
-        self.pull_ok = True  # a step of the pull out of D, stopped, canceled or with bad counters voids it below
+        self.pull_ok = True
       elif not down:
-        self.pull_ok = False  # a release ends the pull
+        self.pull_ok = False
       if detent and not self.detent_prev:
         detent_ok = self.pull_ok
       self.down_prev, self.detent_prev = down, detent
@@ -78,12 +53,7 @@ class Mk4StalkGestures:
 
 
 def mk4_stalk_cancel(ap_cancel: bool, stalk_up: bool) -> bool:
-  """Any stalk UP turns everything off.
-
-  The column module sends AP_CANCEL only when the lever reaches the UP detent. A lighter tap only sets
-  GEAR_STALK.STALK_UP, which left openpilot engaged (route 1b9 @732 s): "UP turns off" must not depend
-  on how far the lever went.
-  """
+  """AP_CANCEL comes only at the UP detent; a lighter UP shows only on GEAR_STALK"""
   return ap_cancel or stalk_up
 
 

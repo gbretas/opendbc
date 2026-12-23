@@ -74,7 +74,7 @@ class TestMk4AccCluster(unittest.TestCase):
     self.assertEqual(self._step(True, True), _raw())  # pedal released, ACC resumes
 
   def test_engage_with_gas_down_is_icc_on(self):
-    # 1d4 36:36: engaged at 83 km/h with the pedal down; longActive never rose so the icon was hidden
+    # engaged at 83 km/h with the pedal down; longActive never rose so the icon was hidden
     self._step(False, False, n=300)
     out = self._step(True, False, gas=True, n=20)
     self.assertTrue(self.cc.acc_gas_override)
@@ -110,7 +110,7 @@ class TestMk4AccCluster(unittest.TestCase):
     self.assertEqual(out[21] & 0x07, 0)
 
   def test_cancel_is_a_single_cluster_change(self):
-    # route 1c8 replay: hiding only after the ~2 s grace showed the dashes again, a second change per cancel
+    # hiding only after the ~2 s grace showed the dashes again, a second change per cancel
     self._step(True, True, n=5)
     out = self._step(True, False)
     self.assertGreater(self.cc.cancel_demote_frames, 0)

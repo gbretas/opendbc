@@ -12,39 +12,23 @@ ButtonType = structs.CarState.ButtonEvent.Type
 
 GEAR_MAP = {0: GearShifter.park, 1: GearShifter.drive, 2: GearShifter.neutral, 3: GearShifter.reverse}
 
-# MK4 wheel scroll is a momentary ~50 ms click (WHEEL_ACC_BUTTONS byte2, decoded from route 00000101), so the
-# shared VCruiseHelper only ever sees a short press = +/-1 km/h. To match the OEM's +/-5 step WITHOUT editing
-# shared code, we stretch each click into a synthetic long-press: VCruiseHelper applies +/-5 once its press
-# timer crosses CRUISE_LONG_PRESS (50 frames). Holding the synthetic press for 54 frames crosses exactly one
-# boundary (one +/-5) and releases in the safe window (timer > 50) so it does NOT also register a spurious +1.
-# A new click while still held adds another 50-frame cycle, so rapid clicks accumulate (3 quick clicks -> +/-15).
-# There is no separate wheel button on the tapped buses to key this off. Validated offline vs the real
-# VCruiseHelper. Cost: the step lands ~0.5 s after the click (the long-press threshold). MK4-only.
-MK4_CRUISE_LONG_PRESS = 50  # mirrors CRUISE_LONG_PRESS in selfdrive/car/cruise.py
-MK4_SCROLL_HOLD = MK4_CRUISE_LONG_PRESS + 4  # 54
-# The camera takes two scroll pulses 49 ms apart as one click (route 1f9 188 s: it went 55->50 while openpilot stepped
-# twice, and the cluster stayed 5 km/h above for the rest of the session) and 455 ms apart as two. A pulse that starts
-# this soon after the previous one ended is the same click.
-MK4_SCROLL_DEBOUNCE = 15  # frames (100 Hz)
+# The MK4's wheel scroll is a ~50 ms click. VCruiseHelper steps 1 km/h on a short press and 5 km/h on a long one, so each
+# click is held for exactly one 5 km/h step, as the stock ACC's. Clicks during a hold add up.
+MK4_CRUISE_LONG_PRESS = 50  # frames, CRUISE_LONG_PRESS in openpilot's cruise.py
+MK4_SCROLL_HOLD = MK4_CRUISE_LONG_PRESS + 4
+# the camera takes two pulses 49 ms apart as one click, and 455 ms apart as two
+MK4_SCROLL_DEBOUNCE = 15  # frames
 
-# MK4 steeringPressed hysteresis (shared EventName.steerOverride / "take control"):
-# route 00000016: eng+lat p90 |tq|~90, real grabs 122–257. Flat threshold 120 chattered at the
-# edge and flooded logs/UI when a hand rested near the limit. Enter pressed above 155; leave below 120.
-# Hands-off EPS reaction still reaches p99≈127–129 / max≈140 in curves (routes 70/72/73).
-# ON must sit above that band so EventName.steerOverride does not soft-disable mid-curve.
-# Related driver-torque thresholds, each for its own job: carcontroller OVERRIDE_TORQUE 130 / instant 170
-# (hand the wheel back), interface MK4_GRAB_TORQUE 80 (no EPS fault while the driver is steering).
+# The EPS reaction alone reads up to ~140 in curves, hands off: steeringPressed starts above it. mk4_lat_latch hands the
+# wheel back on its own, earlier thresholds.
 MK4_STEER_PRESSED_ON = 155
 MK4_STEER_PRESSED_OFF = 120
-# Lane change nudge: with one blinker on, torque toward it counts as pressed from 110 (off < 85). Lane change assist
-# (DesireHelper) starts on steeringPressed in the blinker direction, and at 155 it came after the carcontroller latch
-# (130) had already handed the wheel to the driver: 23 of 51 blinker episodes never started (fable_round2/lca.out).
+# Lane change assist starts on steeringPressed toward the blinker: torque that way counts from 110, before the latch takes
+# it as a takeover, once held for 0.1 s (single samples cross 110 about 5 times a minute).
 MK4_STEER_PRESSED_LC_ON = 110
 MK4_STEER_PRESSED_LC_OFF = 85
-# ...held for 0.1 s, like the latch's own debounce: one 100 Hz sample over 110 is no nudge (Fable review: crossings of
-# 110 happen ~5 times a minute with lateral on; 37 of 118 toward a blinker never reached 155).
 MK4_STEER_PRESSED_LC_FRAMES = 10
-MK4_LANE_CHANGE_MIN_SPEED = 20 * CV.MPH_TO_MS  # DesireHelper LANE_CHANGE_SPEED_MIN: below it the blinker is a turn
+MK4_LANE_CHANGE_MIN_SPEED = 20 * CV.MPH_TO_MS  # LANE_CHANGE_SPEED_MIN in openpilot's desire_helper.py
 
 
 class CarState(CarStateBase):
@@ -67,19 +51,18 @@ class CarState(CarStateBase):
     self.is_activation_lever_pulled = False
     self.prev_activation_lever_pulled = False
     self.main_on = False
-    self.steer_pressed_latched = False  # MK4 hysteresis for steeringPressed
-    self.lc_nudge_frames = 0            # MK4 frames of torque > 110 toward the blinker (lane change nudge debounce)
+    self.steer_pressed_latched = False
+    self.lc_nudge_frames = 0
 
-    # MK4 own-cruise (pcmCruise=False) button/engage state (see update()).
+    # MK4 stalk and wheel buttons
     self.stalk_gestures = Mk4StalkGestures()
     self.prev_speed_up = 0
     self.prev_speed_down = 0
-    # synthetic long-press latch so a momentary scroll click steps +/-5 km/h (see MK4_SCROLL_HOLD)
     self.prev_raw_speed_up = 0
     self.prev_raw_speed_down = 0
     self.scroll_up_hold = 0
     self.scroll_down_hold = 0
-    self.scroll_up_idle = MK4_SCROLL_DEBOUNCE    # frames since the raw UP pulse ended (saturates)
+    self.scroll_up_idle = MK4_SCROLL_DEBOUNCE  # frames since the last pulse
     self.scroll_down_idle = MK4_SCROLL_DEBOUNCE
     self.prev_cancel = 0
     self.prev_gear_all_d = False   # every DRIVE_GEAR frame of the last step was D
@@ -103,32 +86,24 @@ class CarState(CarStateBase):
       cp.vl["WHEEL_SPEEDS"]["REAR_RIGHT_WHEEL_SPEED"]
     )
 
-    # CRUISE_STATE_2: 0=fault, 1=inactive, 2=available, 3=active (confirmed MK4).
-    # Only 0 is a real fault. 1 (inactive) is normal whenever the stock ACC isn't engaged
-    # (e.g. parked) -- treating <2 as a fault fired a permanent "Cruise Fault" while parked
-    # and blocked engagement. 0 only ever appears as a 1-frame boot transient in healthy logs.
+    # 0 fault, 1 inactive, 2 available, 3 active
     ret.accFaulted = bool(cp_cam.vl["ACC"]["CRUISE_STATE_2"] == 0)
     ret.cruiseState.speed = cp_cam.vl["ACC"]["ACC_SPEED_SELECTION"] * CV.KPH_TO_MS
     if not self.CP.openpilotLongitudinalControl:
-      # stock-long: ACC_SPEED_SELECTION hasn't been validated as the true OEM setpoint in this mode,
-      # so keep the sentinel rather than surface a possibly-bogus set speed
+      # not confirmed as the set speed with the stock ACC
       ret.cruiseState.speed = -1
 
-    # the wheels alone, as the panda's vehicle_moving: the camera's standstill request (ACC_CMD) can differ from it, and a brake
-    # held at a stop would disengage one and not the other
+    # the wheels alone, as the panda's vehicle_moving
     ret.standstill = abs(ret.vEgoRaw) < 1e-3
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # GAS_PEDAL_CMD stays ~3.5% at idle (engine idle control) — use GAS_PEDAL_USER
-      # which tracks driver foot position and goes to 0 when foot is off.
-      ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0
-      # any frame of the step, as the brake below: the panda latches the pedal on every pressed frame
-      ret.gasPressed = ret.gasPressed or any(v > 0 for v in cp.vl_all["GAS_PEDAL"]["GAS_PEDAL_USER"])
+      # any frame of the step, as the panda. Not GAS_PEDAL_CMD: it idles at ~3.5%
+      ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0 or any(v > 0 for v in cp.vl_all["GAS_PEDAL"]["GAS_PEDAL_USER"])
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
     ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # any brake frame of the step: a press and release drained together still disengages selfdrived, as it did the panda
+      # any frame of the step, as the panda
       ret.brakePressed = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"])
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
@@ -138,13 +113,7 @@ class CarState(CarStateBase):
 
     ret.gearShifter = GEAR_MAP.get(drive_mode, GearShifter.unknown)
 
-    # STEERING_ANGLE is an unsigned magnitude; STEERING_DIRECTION / RATE_DIRECTION give the side.
-    # openpilot convention: steeringAngleDeg POSITIVE = LEFT turn. Both platforms use the same encoding.
-    # MK4 sign corrected 2026-06-22: the previous `(1 if DIRECTION else -1)` form was INVERTED — it read
-    # POSITIVE on RIGHT turns (proven via GPS heading, corr +0.82). openpilot's canonical steering angle is
-    # OPPOSITE-signed to desiredCurvature (the shared-code command negates it and the wheel tracks that); a
-    # flipped readback fed paramsd a sign-wrong angle↔yaw relationship and rendered the UI wheel backwards.
-    # Tesla negates its raw SAS for the same reason.
+    # magnitude and side, positive is left
     stalk = cp.vl["STEER_AND_AP_STALK"]
     ret.steeringAngleDeg = stalk["STEERING_ANGLE"] * (-1 if stalk["STEERING_DIRECTION"] else 1)
     ret.steeringRateDeg = stalk["STEERING_RATE"] * (-1 if stalk["RATE_DIRECTION"] > 0 else 1)
@@ -158,16 +127,10 @@ class CarState(CarStateBase):
                                                                       cp.vl["LIGHTS"]["RIGHT_TURN_SIGNAL"])
     ret.steeringTorque = cp.vl["RX_STEER_RELATED"]["B_RX_DRIVER_TORQUE"]
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # B_RX_EPS_TORQUE bytes are static on MK4 (always reads 0); use driver torque as proxy
+      # B_RX_EPS_TORQUE is always 0
       ret.steeringTorqueEps = ret.steeringTorque
     else:
       ret.steeringTorqueEps = cp.vl["RX_STEER_RELATED"]["B_RX_EPS_TORQUE"]
-    # Two independent lateral gates on MK4 (do not conflate):
-    # (1) steeringPressed (here): shared car_specific EventName.steerOverride / OVERRIDE_LATERAL.
-    #     Hysteresis ON 155 / OFF 120 — was 140/100; hands-off peaks still hit ~140 (routes 70/72/73)
-    #     and kept firing steerOverride. MK3 stays a flat 50.
-    # (2) carcontroller OVERRIDE_TORQUE (130) + debounce: drops lat_active on a sustained grab for the
-    #     angle command path. Tuned for fully hands-off driving (clean takeovers), not "rest a hand".
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       tq = abs(ret.steeringTorque)
       blinker_dir = int(ret.leftBlinker) - int(ret.rightBlinker)  # +1 left, -1 right (torque + = left)
@@ -191,44 +154,28 @@ class CarState(CarStateBase):
 
     cancel = bool(cp.vl["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"])
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # Every frame of this cycle, not only the last: a light UP lives only on 20 Hz 0xC7, and a card step that
-      # drains two frames must not lose the one carrying it (off is UP only).
+      # every frame of the step; a light UP shows only on GEAR_STALK
       stalk_up = bool(cp.vl["GEAR_STALK"]["STALK_UP"]) or any(cp.vl_all["GEAR_STALK"]["STALK_UP"])
       cancel = mk4_stalk_cancel(cancel or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"]), stalk_up)
-      # MK4 does not use main_on (cruiseState.available follows the gear below)
     elif cancel or ret.brakePressed:
       self.main_on = False
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # MK4 runs its OWN cruise loop (pcmCruise=False): engagement + set-speed + personality come from
-      # the wheel/stalk buttons, NOT the OEM ACC (which freezes its set speed once openpilot owns the car).
-      # One engage gesture, the DOWN detent of the stalk with the brake up (msg 0xC7 GEAR_STALK, see mk4_stalk) ->
-      # ButtonType.setCruise. A gentle DOWN is nothing.
-      # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
-      # is already D and the car is moving — a gear shift must not auto-engage.
-      # every gear frame of this step and the last: N and back to D drained in one step is still a shift
+      # openpilot's own cruise (pcmCruise=False), engaged by the DOWN detent (mk4_stalk). DOWN is also the N->D shift, so it
+      # counts only in D and moving: every gear frame of this step and the last, as N and back to D in one step is a shift
       gear_all_d = drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
       gear_d = gear_all_d and self.prev_gear_all_d
-      # moving: every front-wheel sample of this step and the last one of the step before, above 0.5 m/s. The front
-      # wheels only: their block's CRC is the one the panda (and the CANParser) checks, the rear block's is not
+      # every front wheel sample of this step and the last of the one before; the panda does not check the rear block's CRC
       speeds = cp.vl_all["WHEEL_SPEEDS"]
       front_kph = min(cp.vl["WHEEL_SPEEDS"]["FRONT_LEFT_WHEEL_SPEED"], cp.vl["WHEEL_SPEEDS"]["FRONT_RIGHT_WHEEL_SPEED"])
       front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
-      # The step's stalk frames in bus order, judged fail-closed so that openpilot stays narrower than the panda (see
-      # mk4_stalk): one event per step, from a fresh detent.
       stalk = cp.vl_all["GEAR_STALK"]
       engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
                                           brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
                                           cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
                                           counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
 
-      # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
-      # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so
-      # rapid clicks accumulate (a pulse right after another is the same click, see MK4_SCROLL_DEBOUNCE). The
-      # latched speed_up/speed_down (not the raw click) are what we emit. The first press still initializes the set
-      # speed from vEgo without stepping. Wheel follow-distance buttons move the camera's dash; the personality
-      # follows it (interface.py). Stalk UP / lateral button cancels.
-      # a click is one 0x254 frame: when card drains [1, 0] in one step vl reads 0, so look at every frame (as GEAR_STALK)
+      # a click is one frame
       raw_speed_up = int(bool(cp.vl["WHEEL_ACC_BUTTONS"]["AP_INCREASE_SPEED_COMMAND"])
                          or any(cp.vl_all["WHEEL_ACC_BUTTONS"]["AP_INCREASE_SPEED_COMMAND"]))
       raw_speed_down = int(bool(cp.vl["WHEEL_ACC_BUTTONS"]["AP_DECREASE_SPEED_COMMAND"])
@@ -255,13 +202,9 @@ class CarState(CarStateBase):
       self.prev_gear_all_d = gear_all_d
       self.prev_front_kph = front_kph
 
-      # Available whenever in Drive and ACC not faulted — not only after stalk arm. Coupling available
-      # to main_on made wrongCarMode fire for entire segments until the next engage (route 00000016:
-      # ~11k wrongCarMode). The stalk is still required for enable.
       ret.cruiseState.available = bool(drive_mode == 1) and not ret.accFaulted
-      # pcmCruise=False: selfdrived owns cruiseState.enabled — don't set it here.
     else:
-      # MK3 (unchanged): pcmCruise=True, engage latch off the AP_ENABLE stalk gesture's falling edge.
+      # engages on the release of the stalk
       self.is_activation_lever_pulled = bool(cp.vl["STEER_AND_AP_STALK"]["AP_ENABLE_COMMAND"])
       if not self.is_activation_lever_pulled and self.prev_activation_lever_pulled and not self.main_on:
         self.main_on = True
@@ -274,7 +217,6 @@ class CarState(CarStateBase):
   def update_button_enable(self, buttonEvents):
     if not self.CP.pcmCruise:
       for b in buttonEvents:
-        # Detent press (setCruise) engages. Wheel +/- only changes set-speed.
         if b.type == ButtonType.setCruise and b.pressed:
           return True
     return False

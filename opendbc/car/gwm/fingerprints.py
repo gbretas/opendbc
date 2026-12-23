@@ -4,9 +4,7 @@ from opendbc.car.gwm.values import CAR
 
 Ecu = CarParams.Ecu
 
-# CAN fingerprint from Haval H6 PHEV 2026 (dongle c8b5c5dbab75f7b2, routes 00000002/00000003).
-# OBD/FW query returns 0 ECUs on this harness (ecu_responses=[]), so FW-only matching falls
-# through to MOCK. Exact CAN fingerprint identifies the car without OBD.
+# no ECU answers FW queries on this harness: the MK4 is identified by its CAN messages
 FINGERPRINTS = {
   CAR.GWM_HAVAL_H6_MK4: [{
     96: 64, 161: 8, 181: 64, 189: 16, 199: 8, 240: 8, 241: 8, 259: 64, 273: 8, 283: 64,

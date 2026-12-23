@@ -39,7 +39,7 @@ class TestMk4QuietCancel(unittest.TestCase):
       self.cc.update_quiet_cancel(_cc(enabled, long_active), gas, cam_deactivated, exit_flag)
 
   def test_exit_chime_hidden_until_camera_clears_it(self):
-    # route 1bc: on a brake the camera raises b17 0x04 ~0.2 s later and drops it ~0.5-2 s after the release
+    # on a brake the camera raises b17 0x04 ~0.2 s later and drops it ~0.5-2 s after the release
     self._step(True, True, n=5)
     self._step(False, False)
     self._step(False, False, n=20)
@@ -107,7 +107,7 @@ class TestMk4QuietCancel(unittest.TestCase):
     self.assertEqual(self.cc.cancel_demote_frames, 0)
 
   def test_mask_holds_while_brake_keeps_camera_deactivated(self):
-    # route 1b5: camera sat at 0x0a for 2.4-4.1 s with the pedal down; the 2 s grace alone leaked it
+    # camera sat at 0x0a for 2.4-4.1 s with the pedal down; the 2 s grace alone leaked it
     self._step(True, True, n=5)
     self._step(False, False, cam_deactivated=True, n=500)
     self.assertGreater(self.cc.cancel_demote_frames, 0)
@@ -133,7 +133,7 @@ class TestMk4QuietCancel(unittest.TestCase):
     self.assertEqual(self.cc.cancel_demote_frames, 0)
 
   def test_lkas_standby_is_a_short_bridge(self):
-    # route 1b9: the cluster draws LKAS_STATE 1 as a red lane icon, so it must not stay up after UP
+    # the cluster draws LKAS_STATE 1 as a red lane icon, so it must not stay up after UP
     self._step(True, False, n=5)
     self._step(False, False, n=199)
     self.assertGreater(self.cc.lkas_standby_frames, 0)

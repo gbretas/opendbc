@@ -16,42 +16,26 @@ class CarControllerParams:
   ACCEL_MAX = 2
   ACCEL_MIN = -3.5
 
-  # MK4 angle-based steering via STEER_REQUEST (14-bit) in STEER_CMD (factor 0.1, offset -779.6).
+  # MK4: angle control
   ANGLE_LIMITS: AngleSteeringLimitsVM = AngleSteeringLimitsVM(
-    360.,                  # STEER_ANGLE_MAX (deg) — hard safety cap on commanded wheel angle
-    MAX_LATERAL_ACCEL=3.0,  # m/s^2 (~ISO 11270 comfort; OEM route_7a peaked 3.57, so we're already conservative)
-    MAX_LATERAL_JERK=2.5,   # m/s^3 — conservative/smooth
-    # Low-speed backstop (jerk limit governs at speed). Was 2.0°/20ms (=100°/s): crawl hunting in
-    # stop-and-go (route 00000008). 1.0 (=50°/s) softens wiggle. Routes 70/72/73 (post that tune)
-    # still showed cmd reversals >> wheel at <40 kph — carcontroller applies an extra speed-scaled
-    # rate on top (see MK4_ANGLE_RATE_*); this constant is the high-speed ceiling.
-    MAX_ANGLE_RATE=1.0,     # deg per 20ms frame (= 50 deg/s); low-speed extra cap in carcontroller
+    360.,  # deg
+    MAX_LATERAL_ACCEL=3.0,
+    MAX_LATERAL_JERK=2.5,
+    MAX_ANGLE_RATE=1.0,  # deg per 20 ms frame
   )
 
-  # MK4 extra angle-rate schedule (deg/20ms), applied after apply_steer_angle_limits_vm.
-  # Routes 70/72/73: rev_cmd 2–3× rev_wheel below 40 kph. Soften crawl without limiting highway.
-  MK4_ANGLE_RATE_LOW = 0.6       # <= MK4_ANGLE_RATE_V_LO
-  MK4_ANGLE_RATE_HIGH = 1.0      # >= MK4_ANGLE_RATE_V_HI (matches ANGLE_LIMITS.MAX_ANGLE_RATE)
-  MK4_ANGLE_RATE_V_LO = 25.0     # kph
-  MK4_ANGLE_RATE_V_HI = 45.0     # kph
-  # MK4 low-pass on the requested angle (first order, 50 Hz), time constant by speed. The model's curvature
-  # alternates frame to frame (route 1ec: +0.4 -> -3.2e-3/m in 0.1 s at 5 kph, +-3 deg of wheel); the rate limits
-  # above pass it straight to the wheel. Offline on 1ec this removes ~90% of the frame-to-frame jitter in every
-  # speed bin; the highway tau is kept short (lag).
-  MK4_ANGLE_LPF_V = [0., 20., 50., 80.]          # kph
-  MK4_ANGLE_LPF_TAU = [0.25, 0.15, 0.08, 0.06]   # s
+  # tighter rate at low speed, where the model's angle hunts (deg per frame)
+  MK4_ANGLE_RATE_LOW = 0.6
+  MK4_ANGLE_RATE_HIGH = 1.0
+  MK4_ANGLE_RATE_V_LO = 25.0  # kph
+  MK4_ANGLE_RATE_V_HI = 45.0  # kph
+  # low-pass on the desired angle: the model's curvature alternates frame to frame, +-3 deg of wheel at 5 kph
+  MK4_ANGLE_LPF_V = [0., 20., 50., 80.]  # kph
+  MK4_ANGLE_LPF_TAU = [0.25, 0.15, 0.08, 0.06]  # s
 
-  # MK4: clamp the commanded angle to within this many deg of the MEASURED wheel. The EPS under-executes
-  # angle offsets (~0.76x), so when the wheel trails, the model winds the command far past it (rails to
-  # ±6 deg) during the under-hold — worsening the EPS handoff/"limp". Capping the lead trims that windup
-  # without throttling normal steering: p99 of obeying command-vs-wheel error is 3.0 deg, so 4.0 caps
-  # <0.2% of normal-driving frames (offline-validated on drives ce-5/6/8/10). NOT an override cure —
-  # the limp's trigger isn't the error magnitude — just a windup limiter that complements the A_RX fault.
+  # largest lead of the command over the wheel: the EPS gives ~0.76 of an offset, and the model winds up on the rest
   MK4_ANGLE_ERROR_MAX = 4.0  # deg
-  # When A_RX_STEER_REQUESTED != 1 (EPS override/limp/not-granting), hold a tight band around the wheel so
-  # we don't keep commanding large opposite angles into a non-executing EPS (route 00000002 seg14/26:
-  # softDisable with desired vs wheel opposite-signed while torque was low).
-  MK4_ANGLE_ERROR_MAX_NOT_OBEYING = 1.0  # deg
+  MK4_ANGLE_ERROR_MAX_NOT_OBEYING = 1.0  # deg, while A_RX_STEER_REQUESTED is not 1
 
   def __init__(self, CP: CarParams):
     self.STEER_DELTA_UP = 4
@@ -61,14 +45,11 @@ class CarControllerParams:
 
 class GwmSafetyFlags(IntFlag):
   LONG_CONTROL = 1
-  # MK4 owns its own cruise loop (pcmCruise=False). The panda must arm controls on the DOWN detent of the stalk
-  # (msg 0xC7 GEAR_STALK), not the msg 161 bit47 the MK3 path uses.
+  # MK4: controls arm on the DOWN detent of the stalk (0xC7), not on 0xA1
   OP_CRUISE = 2
-  # MK4 steers by angle (14-bit STEER_REQUEST in STEER_CMD): the panda must validate the angle command
-  # with steer_angle_cmd_checks_vm instead of decoding the MK3 torque bytes.
+  # MK4: STEER_CMD carries an angle, not a torque
   ANGLE_CONTROL = 4
-  # "Flex" engage mode (openpilot param GwmEngageMode = flex): a gentle DOWN arms steering only (the brake keeps it),
-  # one detent pull is ACC, two within 1 s steering + ACC (the brake exits both). Only with OP_CRUISE.
+  # with OP_CRUISE: a gentle DOWN released before the detent arms steering only
   FLEX_ENGAGE = 8
 
 

@@ -1,4 +1,4 @@
-"""MK4 requested-angle low-pass: the model's curvature alternates frame to frame (route 1ec: +-3 deg of wheel at
+"""MK4 requested-angle low-pass: the model's curvature alternates frame to frame (+-3 deg of wheel at
 5 kph while stopping behind a car, ~1 deg at highway); the wheel followed it. The filter must damp that jitter and
 still follow a real steering change quickly at highway speed."""
 import unittest
@@ -36,7 +36,7 @@ class TestMk4AngleLpf(unittest.TestCase):
 
 
 class TestMk4AngleCommandAntiWindup(unittest.TestCase):
-  """Terra X1: the EPS clamp held the command at the wheel while the filter kept integrating a 20 deg target; after
+  """the EPS clamp held the command at the wheel while the filter kept integrating a 20 deg target; after
   the target reversed and the EPS obeyed again, the command went 1 -> 4 deg the old way."""
   def setUp(self):
     CP = CarInterface.get_non_essential_params(CAR.GWM_HAVAL_H6_MK4)

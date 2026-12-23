@@ -16,7 +16,7 @@ import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.common import away_round
 
-# GEAR_STALK_POSITION (0xC7 byte 1) as the lever sends it: each bit comes with its complement (route fa)
+# GEAR_STALK_POSITION (0xC7 byte 1) as the lever sends it: each bit comes with its complement
 STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
 # BRAKE_OR_GAS_REQ (0x143 byte 9)
 REQ_IDLE, REQ_GAS, REQ_BRAKE = 8, 12, 13
@@ -131,7 +131,7 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")
       if not param & long:
         self.safety.set_controls_allowed(True)
-        # each at its real length, so only the TX list can reject it (Neon review)
+        # each at its real length, so only the TX list can reject it
         for addr, bus, length in ((0x143, 0, 64), (0x2AB, 0, 64), (0x254, 2, 8)):
           self.assertFalse(self._tx(common.make_msg(bus, addr, length)), f"{param=} {addr=:#x}")
 
@@ -255,7 +255,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_only_the_exact_detent_byte_engages(self):
-    # Astra: 0xC7's CRC and counter go unchecked, so a byte with the DOWN and FURTHER bits but not their complements
+    # 0xC7's CRC and counter go unchecked, so a byte with the DOWN and FURTHER bits but not their complements
     # (0x5B, 0x7A, ...) is no detent
     for position in range(256):
       self._reset_safety_hooks()
@@ -303,7 +303,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
   def test_light_up_tap_disarms(self):
-    # route 1b9: a light UP sets only GEAR_STALK.STALK_UP (no 0xA1 cancel); openpilot turns off on it, so must the panda
+    # a light UP sets only GEAR_STALK.STALK_UP (no 0xA1 cancel); openpilot turns off on it, so must the panda
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": STALK_UP_GENTLE}))
@@ -329,7 +329,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     # openpilot declines the gesture -- wrong gear or standstill -- an rx check failure, or relay
     # malfunction). The old acc_main_on latch stayed set, so no later stalk press could ever re-arm; op-cruise now arms
     # on each fresh detent edge instead.
-    # Observed on route 000000fd--3227e9ca98: openpilot engaged for 1.4 s with controls_allowed=0.
+    # Seen on the road: openpilot engaged for 1.4 s with controls_allowed=0.
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
 
@@ -722,7 +722,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertFalse(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_speed_is_a_carstate_rule_and_a_gentle_down_is_nothing(self):
-    # minimal D (council): the panda keeps the coarse rules and carstate's are narrower (mk4_stalk). A detent at a stop:
+    # the panda keeps the coarse rules and carstate's are narrower (mk4_stalk). A detent at a stop:
     # carstate does not engage, so the panda need not block it. A gentle DOWN changes nothing on either side
     self._detent(speed=0.)
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
@@ -734,7 +734,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_a_detent_edge_arms_controls_too(self):
-    # Fable / Neon: a gentle DOWN held through a controls drop (heartbeat, cancel), then pulled on to the detent, is a
+    # a gentle DOWN held through a controls drop (heartbeat, cancel), then pulled on to the detent, is a
     # fresh detent for carstate: the panda must arm and authorize on it, with no rest before it
     self._detent()
     self._stalk(STALK_GENTLE)
@@ -746,7 +746,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
 
   def test_every_engage_edge_resets_the_heartbeat_count(self):
-    # Fable: a re-press while controls are still allowed (openpilot refused the first pull) is still an engagement
+    # a re-press while controls are still allowed (openpilot refused the first pull) is still an engagement
     self.safety.safety_heartbeat(False)
     for _ in range(2):
       self.safety.safety_heartbeat_check()
@@ -822,7 +822,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
           self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)), f"openpilot ACC on, panda blocking: {seed=} {step=}")
 
   def test_gestures_agree_with_carstate(self):
-    # Fable cleanup review + council: the panda's ACC authorization and openpilot's gestures, frame by frame
+    # the panda's ACC authorization and openpilot's gestures, frame by frame
     self._gesture_campaign()
 
   def test_active_long_blocked_while_mk4_gas(self):
