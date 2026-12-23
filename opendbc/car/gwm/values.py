@@ -48,7 +48,7 @@ class CarControllerParams:
   MK4_START_MIN_ACCEL = 0.2         # m/s^2, asked for this long before it counts as a start
   MK4_START_CONFIRM_FRAMES = 25     # 0.25 s
   MK4_START_FRAMES = 150            # 1.5 s at most
-  MK4_START_ACCEL = 0.44            # m/s^2: nGoline's GAS_CMD 1200, 1008 above MK4_GAS_COAST of the 4577 at ACCEL_MAX
+  MK4_START_ACCEL = 0.67            # m/s^2: nGoline's GAS_CMD 1200, 1008 above MK4_GAS_COAST of the 3000 at ACCEL_MAX
   MK4_START_CANCEL_ACCEL = -0.5     # m/s^2, a real brake request
   MK4_START_MOVING_SPEED = 0.1      # m/s
 

@@ -793,9 +793,9 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     for allowed in (True, False):
       self.safety.set_controls_allowed(allowed)
       for request in range(32):
-        for gas in (0, 1, 4769, 4770):
+        for gas in (0, 1, 3192, 3193):
           for brake in (-41, -1, 0, 1, 66, 67):
-            ok = (allowed or request not in (REQ_GAS, REQ_BRAKE, REQ_HOLD)) and (gas == 0 or (request == REQ_GAS and gas in (1, 4769))) and \
+            ok = (allowed or request not in (REQ_GAS, REQ_BRAKE, REQ_HOLD)) and (gas == 0 or (request == REQ_GAS and gas in (1, 3192))) and \
                  (brake == 0 or (request in (REQ_BRAKE, REQ_HOLD) and brake in (1, 66)))
             self.assertEqual(ok, self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))),
                              f"{allowed=} {request=} {gas=} {brake=}")

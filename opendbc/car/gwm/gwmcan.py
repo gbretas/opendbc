@@ -23,6 +23,7 @@ REQ_HOLD = 25  # MK4: the brake at a standstill
 REQ_IDLE = 8
 REQ_ACTIVE = (REQ_GAS, REQ_BRAKE, REQ_HOLD)
 GAS_MAX = 4577
+MK4_GAS_MAX = 3000  # above MK4_GAS_COAST at ACCEL_MAX: the PHEV19 gives 0.66 m/s^2 per 1000, at any speed
 MK4_GAS_COAST = 192  # GAS_CMD at 0 m/s^2, as on the MK3; without gas the MK4 camera sends 0
 BRAKE_MAX = 107
 BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) where braking starts; the MK4 camera sends -41 whenever it does not brake
@@ -146,7 +147,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
     if braking:
       brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
     else:
-      gas_cmd = MK4_GAS_COAST + round(np.interp(accel, [0., 1.], [0, GAS_MAX]))
+      gas_cmd = MK4_GAS_COAST + round(np.interp(accel, [0., 1.], [0, MK4_GAS_MAX]))
     b[9] = (b[9] & 0xE0) | (REQ_GAS if not braking else REQ_HOLD if hold else REQ_BRAKE)
     b[10:12] = b"\x7F\xFF"
     b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)

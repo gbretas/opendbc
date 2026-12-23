@@ -40,7 +40,7 @@ class TestMk4LongHold(unittest.TestCase):
     self.assertEqual({REQ_BRAKE}, {cmd.request for cmd in LongSim().run(10, LongCtrlState.pid, -0.75)})
 
   def test_a_start_or_a_brake_request_ends_it_at_once(self):
-    for accel, expected in ((0.3, (REQ_GAS, 687, 0)), (-1., (REQ_BRAKE, 0, 19))):
+    for accel, expected in ((0.3, (REQ_GAS, 450, 0)), (-1., (REQ_BRAKE, 0, 19))):
       with self.subTest(accel=accel):
         sim = LongSim()
         stop(sim, 5.)

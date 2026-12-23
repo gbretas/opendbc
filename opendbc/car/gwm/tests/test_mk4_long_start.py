@@ -3,7 +3,7 @@ import unittest
 from opendbc.car.gwm.tests.test_mk4_long_driver import DRIVER, REQ_BRAKE, REQ_GAS, REQ_IDLE, LongCtrlState, LongSim
 from opendbc.car.gwm.tests.test_mk4_long_hold import REQ_HOLD, STOP_ACCEL, stop
 
-START_GAS = 1007  # raw 1199
+START_GAS = 1005  # raw 1197
 
 
 class TestMk4LongStart(unittest.TestCase):
@@ -25,7 +25,7 @@ class TestMk4LongStart(unittest.TestCase):
 
   def test_only_the_gas_floor(self):
     # openpilot's own gas from START_ACCEL up
-    self.assertEqual(round(1. / 2. * 4577), self._start(accel=1.)[1][-1].gas)
+    self.assertEqual(round(1. / 2. * 3000), self._start(accel=1.)[1][-1].gas)
 
   def test_1_5_s_at_most(self):
     sim, _ = self._start(seconds=0.25)
@@ -34,7 +34,7 @@ class TestMk4LongStart(unittest.TestCase):
     self.assertEqual({REQ_HOLD}, set(requests[76:]))
     # still asking after it: openpilot's gas alone, and its stop counts at once
     sim, _ = self._start(seconds=2.)
-    self.assertEqual({687}, {cmd.gas for cmd in sim.run(200, LongCtrlState.pid, 0.3)})
+    self.assertEqual({450}, {cmd.gas for cmd in sim.run(200, LongCtrlState.pid, 0.3)})
     self.assertEqual({REQ_HOLD}, {cmd.request for cmd in stop(sim, 0.5)})
 
   def test_a_flicker_is_no_start(self):

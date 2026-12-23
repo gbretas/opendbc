@@ -211,7 +211,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   };
 
   static const LongitudinalLimits GWM_MK4_LONG_LIMITS = {
-    .max_gas = 4769,
+    .max_gas = 3192,
     .min_gas = 0,
     .inactive_gas = 0,
     .max_brake = 66,
