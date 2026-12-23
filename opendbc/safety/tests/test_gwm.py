@@ -491,6 +491,21 @@ class TestGwmEngageModes(common.SafetyTestBase):
   def _brake(self, pressed, msg=MK4_BRAKES[0]):
     self._rx(self.packer.make_can_msg_safety(msg[0], 0, {msg[1]: int(pressed)}))
 
+  def _gas(self, pressed):
+    self._rx(self.packer.make_can_msg_safety("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 10 * pressed}))
+
+  def _cancel(self):
+    self._rx(self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, {"AP_CANCEL_COMMAND": 1}))
+
+  def _cruise_buttons(self):
+    for enable in (1, 0):
+      self._rx(self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, {"AP_ENABLE_COMMAND": enable}))
+      self._rx(self.packer.make_can_msg_safety("WHEEL_ACC_BUTTONS", 0, {"AP_INCREASE_SPEED_COMMAND": enable, "AP_DECREASE_SPEED_COMMAND": enable}))
+
+  def _camera_acc(self, state, request):
+    self._rx(self.packer.make_can_msg_safety("ACC", 2, {"CRUISE_STATE_2": state}))
+    self._rx(self.packer.make_can_msg_safety("ACC_CMD", 2, mk4_acc_cmd_values(request=request)))
+
   def _engagements(self):
     # every way to engage: (Flex mode, the pull, whether it arms ACC too)
     return (False, self._detent_pull, True), (True, self._detent_pull, True), (True, self._gentle_pull, False)
@@ -547,18 +562,21 @@ class TestGwmEngageModes(common.SafetyTestBase):
           self.assertTrue(self._steer())
 
   def test_nothing_arms_with_the_brake_down(self):
-    for flex, pull, _ in self._engagements():
-      with self.subTest(flex=flex, pull=pull.__name__):
-        self._set_mode(flex)
-        self._brake(True)
-        pull()
-        self.assertFalse(self.safety.get_controls_allowed())
-        self._brake(False)
-        self.assertFalse(self.safety.get_controls_allowed())
-        self._stalk()
-        self.assertFalse(self.safety.get_controls_allowed())
-        pull()
-        self.assertTrue(self.safety.get_controls_allowed())
+    for speed, msg in itertools.product((0., 10.), MK4_BRAKES):
+      for flex, pull, _ in self._engagements():
+        with self.subTest(speed=speed, msg=msg, flex=flex, pull=pull.__name__):
+          self._set_mode(flex)
+          self._rx(self._speed(speed))
+          self._brake(True, msg)
+          for gesture in (pull, self._cruise_buttons):
+            gesture()
+            self.assertFalse(self.safety.get_controls_allowed())
+          self._brake(False, msg)
+          self.assertFalse(self.safety.get_controls_allowed())
+          self._stalk()
+          self.assertFalse(self.safety.get_controls_allowed())
+          pull()
+          self.assertTrue(self.safety.get_controls_allowed())
 
   def test_letting_go_after_the_brake_is_no_new_gesture(self):
     # a gentle pull that met the brake, at its start or on the way, arms nothing when the lever goes back to rest
@@ -574,6 +592,105 @@ class TestGwmEngageModes(common.SafetyTestBase):
         self.assertFalse(self.safety.get_controls_allowed())
         self._gentle_pull()
         self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_nothing_comes_back_after_the_brake(self):
+    # one frame of a light tap ends a stop held by the ACC. Then not the car moving, the gas, the cruise buttons nor the camera's
+    # own ACC: only a new pull
+    for msg in MK4_BRAKES:
+      for flex, pull, _ in self._engagements():
+        with self.subTest(msg=msg, flex=flex, pull=pull.__name__):
+          self._set_mode(flex)
+          pull()
+          self._rx(self._speed(0.))
+          self.assertTrue(self.safety.get_controls_allowed())
+          self._brake(True, msg)
+          self._brake(False, msg)
+          for speed in (0., 1., 10., 0.):
+            self._rx(self._speed(speed))
+            for step in (lambda: self._gas(True), lambda: self._gas(False), self._cruise_buttons, self._stalk, lambda: self._camera_acc(3, REQ_GAS)):
+              step()
+              self.assertFalse(self.safety.get_controls_allowed())
+              self.assertFalse(self._steer())
+              self.assertFalse(self._acc_ok())
+          pull()
+          self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_gas_and_a_stop_only_pause_the_acc(self):
+    # neither ends controls, so nothing is armed again after them: no gas nor brake with the driver on the gas, and a steering
+    # only engage gets no ACC from either
+    for flex, pull, acc in self._engagements():
+      with self.subTest(flex=flex, pull=pull.__name__):
+        self._set_mode(flex)
+        pull()
+        for speed in (10., 0., 10.):
+          self._rx(self._speed(speed))
+          for gas in (True, False):
+            self._gas(gas)
+            self.assertTrue(self.safety.get_controls_allowed())
+            requests = [self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(**v))) for v in ({"gas": 100}, {"brake": 10})]
+            self.assertEqual([acc and not gas] * 2, requests)
+
+  def test_a_brake_message_gone_or_wrong_ends_everything(self):
+    # BRAKE2 has neither a CRC nor a counter on the MK4: it times out after 1 s, and GAS_PEDAL, with both, has the brake too
+    def run(frames, silent=None, wrong=None):
+      for i in range(frames):
+        self.now += 10_000
+        self.safety.set_timer(self.now)
+        for name, bus in (("STEER_AND_AP_STALK", 0), ("WHEEL_SPEEDS", 0), ("BRAKE2", 0), ("GEAR_STALK", 0), ("GAS_PEDAL", 0), ("STEER_CMD", 2),
+                          ("ACC_CMD", 2), ("ACC", 2), ("LATERAL_STATE", 2)):
+          values = {"WHEEL_SPEEDS": wheel_speeds(self.packer, 36.), "GEAR_STALK": {"GEAR_STALK_POSITION": STALK_REST}}.get(name, {})
+          msg = self.packer.make_can_msg_safety(name, bus, values | ({"COUNTER": 3} if (name, wrong) == ("GAS_PEDAL", "counter") else {}))
+          if (name, wrong) == ("GAS_PEDAL", "crc"):
+            msg[0].data[24] ^= 0xFF
+          if name != silent:
+            self._rx(msg)
+        if i % 100 == 99:
+          self.safety.safety_tick()
+        if not self.safety.get_controls_allowed():
+          return i + 1
+      return None
+
+    for flex, pull, _ in self._engagements():
+      for fault, at_most in (({}, None), ({"silent": "BRAKE2"}, 200), ({"silent": "GAS_PEDAL"}, 200), ({"wrong": "crc"}, 1),
+                             ({"wrong": "counter"}, common.MAX_WRONG_COUNTERS + 1)):
+        with self.subTest(flex=flex, pull=pull.__name__, fault=fault):
+          self.now = 0
+          self._set_mode(flex)
+          run(1)
+          run(20)
+          pull()
+          self.assertIsNone(run(300))
+          ended = run(300, **fault)
+          if at_most is None:
+            self.assertIsNone(ended)
+          else:
+            self.assertLessEqual(ended or 1000, at_most)
+            self.assertFalse(self._steer())
+            self.assertFalse(self._acc_ok())
+
+  def test_the_cameras_acc_neither_arms_nor_ends_controls(self):
+    # whatever it does by itself. The driver still ends them at any of its states
+    ends = (lambda: self._brake(True), lambda: self._brake(True, MK4_BRAKES[1]), self._cancel, lambda: self._stalk(STALK_UP_GENTLE),
+            lambda: self._stalk(STALK_UP_FURTHER))
+    for flex, pull, acc in self._engagements():
+      for state in range(8):
+        with self.subTest(flex=flex, pull=pull.__name__, state=state):
+          for end in ends:
+            self._set_mode(flex)
+            for name, sig in MK4_BRAKES:
+              self._rx(self.packer.make_can_msg_safety(name, 0, {sig: 0}))
+            self._camera_acc(3, REQ_GAS)
+            self.assertFalse(self.safety.get_controls_allowed())
+            pull()
+            for request in range(32):
+              self._camera_acc(state, request)
+              self.assertTrue(self.safety.get_controls_allowed())
+            self.assertTrue(self._steer())
+            self.assertEqual(acc, self._acc_ok())
+            end()
+            self.assertFalse(self.safety.get_controls_allowed())
+            self.assertFalse(self._steer())
+            self.assertFalse(self._acc_ok())
 
   def test_default_gentle_pull_arms_nothing(self):
     self._set_mode(False)
@@ -598,15 +715,15 @@ class TestGwmEngageModes(common.SafetyTestBase):
       self.assertTrue(self.safety.get_controls_allowed())
       self.assertFalse(self._acc_ok())
 
-  def test_up_ends_everything(self):
-    for up in (STALK_UP_GENTLE, STALK_UP_FURTHER):
+  def test_up_and_cancel_end_everything(self):
+    for end in (lambda: self._stalk(STALK_UP_GENTLE), lambda: self._stalk(STALK_UP_FURTHER), self._cancel):
       for flex, pull, _ in self._engagements():
-        with self.subTest(up=hex(up), flex=flex, pull=pull.__name__):
+        with self.subTest(end=end, flex=flex, pull=pull.__name__):
           self._set_mode(flex)
           pull()
           self.assertTrue(self.safety.get_controls_allowed())
-          for position in (up, STALK_REST):
-            self._stalk(position)
+          for step in (end, self._stalk):
+            step()
             self.assertFalse(self.safety.get_controls_allowed())
             self.assertFalse(self._steer())
             self.assertFalse(self._acc_ok())
@@ -785,6 +902,19 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
                          self._tx(self._angle_cmd_msg(0, False, enable_byte=value)), f"{allowed=} enable={value:#x}")
         self.assertEqual(allowed and 0x81 <= value <= 0xE5, self._tx(self._angle_cmd_msg(0, True, cfg=value)), f"{allowed=} cfg={value:#x}")
         self.assertEqual(value == 0x81, self._tx(self._angle_cmd_msg(0, False, cfg=value)), f"{allowed=} idle cfg={value:#x}")
+
+  def test_steering_starts_over_from_the_wheel_after_an_override(self):
+    # openpilot goes idle while the driver steers: only at the wheel's angle, and the first command after it starts there too
+    self._reset_speed_measurement(10.)
+    self._reset_angle_measurement(0)
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, True)))
+    for wheel in (30., -30.):
+      self._reset_angle_measurement(wheel)
+      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertFalse(self._tx(self._angle_cmd_msg(0, False)))
+      for command, ok in ((0, False), (wheel, True)):
+        self.assertTrue(self._tx(self._angle_cmd_msg(wheel, False)))
+        self.assertEqual(ok, self._tx(self._angle_cmd_msg(command, True)))
 
   def _acc_cmd_msg(self, gas=0, brake=0, request=None):
     return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))
