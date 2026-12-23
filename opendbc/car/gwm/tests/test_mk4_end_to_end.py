@@ -48,6 +48,8 @@ class TestMk4EndToEnd(unittest.TestCase):
           values[sig.name] = self.counters[(name, bus)] % (sig.max_counter + 1)
       self.counters[(name, bus)] += 1
       frames.append(self.packer.make_can_msg(name, bus, values))
+    if not any(name == "STEER_CMD" for name, _, _ in msgs):  # the camera is always there, patched and sent on
+      frames.append(self.packer.make_can_msg("STEER_CMD", 2, {}))
     return self.CI.update([(self.t, frames)])
 
   def _apply(self, lat_active=False, angle=0.0, enabled=None, left_blinker=False):

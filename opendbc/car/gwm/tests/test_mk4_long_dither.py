@@ -6,10 +6,7 @@ request held at the -41 brake-off baseline while accel >= 0.
 """
 import unittest
 
-from opendbc.can.packer import CANPacker
-from opendbc.car import Bus
 from opendbc.car.gwm import gwmcan
-from opendbc.car.gwm.values import CAR, DBC
 from opendbc.car.gwm.carcontroller import CarController, MK4_BRAKE_ON_MS2
 
 V = 60 / 3.6
@@ -53,14 +50,10 @@ class TestMk4LongDither(unittest.TestCase):
 
   def test_gas_mode_in_band_sends_zero_gas(self):
     # inside the band the frame is gas mode with GAS_CMD 0, the frame already sent at accel == 0
-    packer = CANPacker(DBC[CAR.GWM_HAVAL_H6_MK4][Bus.pt])
     CAN = gwmcan.CanBus(None, fingerprint={0: {}, 1: {}, 2: {}})
-    stock = {s: 0 for s in ("SPEED_REAL", "COUNTER_BRAKE", "BYPASSME_2", "BYPASS_ACC1", "COUNTER_ACC",
-                             "BRAKE_GAS_STATE_2", "BRAKE_GAS_STATE", "BRAKE_OR_GAS_REQ", "STANDSTILL")}
 
     def frame(accel, braking):
-      d = gwmcan.create_longitudinal_command(packer, CAN, stock, accel=accel, active=True, standstill=False,
-                                             is_mk4=True, regen=False, braking=braking)[1]
+      d = gwmcan.create_longitudinal_command_mk4(CAN, bytes(64), accel, active=True, standstill=False, regen=False, braking=braking)[1]
       return d[9], 181 - d[13], (((d[27] & 0x1F) << 8) | d[28]) - 192  # REQ, brake_raw, gas_raw (as gwm.h)
 
     self.assertEqual(frame(-0.01, False), frame(0.0, False))

@@ -333,14 +333,8 @@ class CarController(CarControllerBase):
         else:
           self.steer_cfg = gwmcan.MK4_STEER_CFG_ZERO
         self.steer_cmd_active_last = lat_active
-        can_sends.append(gwmcan.create_steer_command_angle(
-          self.packer,
-          self.CAN,
-          camera_stock_values=CS.camera_stock_values,
-          apply_angle=apply_angle,
-          lat_active=lat_active,
-          angle_cfg=self.steer_cfg,
-        ))
+        if CS.steer_cmd_stock_raw is not None:
+          can_sends.append(gwmcan.create_steer_command_angle(self.CAN, CS.steer_cmd_stock_raw, apply_angle, lat_active, self.steer_cfg))
         self.apply_angle_last = apply_angle
 
         # MK4 hands-on keepalive: re-transmit the EPS 0x147 frame to the camera. The panda never forwards the
@@ -393,7 +387,6 @@ class CarController(CarControllerBase):
           accel = self.accel / CarControllerParams.ACCEL_MAX
         # braking (BRAKE_OR_GAS_REQ / cmds): sign of accel; MK4 adds the anti-dither entry threshold.
         # regen_brake (BRAKE_GAS_STATE only): light hysteresis — see MK4_REGEN_* above.
-        braking = self.accel < 0
         if self.is_mk4:
           braking = self.long_braking(self.accel, CC.longActive, standstill, CS.out.vEgo)
           if not CC.longActive:
@@ -402,18 +395,11 @@ class CarController(CarControllerBase):
             self.regen_brake = True
           elif self.accel >= MK4_REGEN_OFF_MS2:
             self.regen_brake = False
-        can_sends.append(gwmcan.create_longitudinal_command(
-          self.packer,
-          self.CAN,
-          longitudinal_stock_values=CS.longitudinal_stock_values,
-          accel=accel,
-          active=CC.longActive,
-          standstill=standstill,
-          is_mk4=self.is_mk4,
-          regen=self.regen_brake,
-          braking=braking,
-          longitudinal_stock_raw=CS.acc_cmd_stock_raw if self.is_mk4 else None,
-        ))
+          if CS.acc_cmd_stock_raw is not None:
+            can_sends.append(gwmcan.create_longitudinal_command_mk4(self.CAN, CS.acc_cmd_stock_raw, accel, CC.longActive, standstill,
+                                                                    self.regen_brake, braking))
+        else:
+          can_sends.append(gwmcan.create_longitudinal_command(self.packer, self.CAN, CS.longitudinal_stock_values, accel, CC.longActive, standstill))
 
     if self.frame % 5 == 0:  # 20 Hz
       # HUD updates

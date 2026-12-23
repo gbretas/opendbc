@@ -1,10 +1,9 @@
 import unittest
 
-from opendbc.can.packer import CANPacker
 from opendbc.car.gwm import gwmcan
 from opendbc.car.gwm.gwmcan import CanBus
 
-CAMERA_STEER = {"BYPASSME_2": 0, "COUNTER_1": 0}
+CAN = CanBus(None, fingerprint={0: {}, 1: {}, 2: {}})
 
 
 class TestMk4Counters(unittest.TestCase):
@@ -13,12 +12,26 @@ class TestMk4Counters(unittest.TestCase):
     self.assertEqual([gwmcan.next_counter(c) for c in (0, 13, 14)], [1, 14, 0])
 
   def test_steer_command_never_sends_15(self):
-    packer = CANPacker('gwm_haval_h6_mk4_generated')
-    can = CanBus(None, fingerprint={0: {}, 1: {}, 2: {}})
     for cam in range(15):
-      dat = gwmcan.create_steer_command_angle(packer, can, CAMERA_STEER | {"COUNTER_1": cam}, 0.0, True)[1]
+      stock = bytearray(64)
+      stock[15] = stock[23] = cam
+      dat = gwmcan.create_steer_command_angle(CAN, bytes(stock), 0.0, True)[1]
       self.assertEqual(dat[15] & 0x0F, (cam + 1) % 15)  # COUNTER_1
       self.assertEqual(dat[23] & 0x0F, (cam + 1) % 15)  # COUNTER_2
+
+  def test_commands_keep_every_other_bit_of_the_camera(self):
+    # the DBC does not model all of these frames and the parser rounds the wide signals: only our bits may change
+    ones = bytes([0xFF] * 64)
+    zeros = bytes(64)
+    for active in (True, False):
+      steer = [gwmcan.create_steer_command_angle(CAN, stock, 12.3, active)[1] for stock in (zeros, ones)]
+      acc = [gwmcan.create_longitudinal_command_mk4(CAN, stock, 0.5, active, False, False, False)[1] for stock in (zeros, ones)]
+      acc_ours = {8, 13, 24, 28} | ({10, 11, 29, 30} if active else set())
+      for (a, b), ours in ((steer, {8, 16, 17, 21, 22}), (acc, acc_ours)):
+        for i in set(range(64)) - ours:
+          self.assertNotEqual(a[i], b[i], i)
+      self.assertEqual([(steer[k][56:], acc[k][56:]) for k in (0, 1)], [(zeros[56:], zeros[56:]), (ones[56:], ones[56:])])
+      self.assertEqual({steer[k][17] << 6 | steer[k][18] >> 2 for k in (0, 1)}, {7796 + 123})
 
 
 if __name__ == "__main__":

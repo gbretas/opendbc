@@ -15,6 +15,14 @@ class CanBus(CanBusBase):
     return self.offset + 2
 
 
+# ACC_CMD (0x143), as in gwm.h
+REQ_GAS = 12
+REQ_BRAKE = 13
+GAS_MAX = 4577
+BRAKE_MAX = 107
+BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) with the brake released
+
+
 def next_counter(counter) -> int:
   """GWM counters run 0-14 (the stock ECUs never send 15; upstream commaai/opendbc#3841 found the same on MK3).
   Routes 1b5/1bc: our MK4 STEER_CMD sent 15 on ~6.5% of frames with % 16."""
@@ -29,62 +37,35 @@ def next_counter(counter) -> int:
 MK4_STEER_CFG_ZERO = 0x81
 MK4_STEER_CFG_FULL = 0xE5
 MK4_STEER_CFG_RAMP_STEP = 4   # per 20 ms STEER_CMD frame, as the OEM camera
+MK4_STEER_ANGLE_OFFSET = -779.6  # deg, STEER_REQUEST zero (gwm.h: raw 7796)
 
 
-def create_steer_command_angle(packer, CAN: CanBus, camera_stock_values, apply_angle: float, lat_active: bool,
+def create_steer_command_angle(CAN: CanBus, steer_stock_raw: bytes, apply_angle: float, lat_active: bool,
                                angle_cfg: int = MK4_STEER_CFG_FULL):
-  """MK4: STEER_CMD with 14-bit STEER_REQUEST angle and two independent CRCs.
+  """MK4: the camera's STEER_CMD (0x12B) with our angle, one counter step on. Everything else stays the camera's, its
+  freshness value and MAC (bytes 56-63) included; the DBC cannot carry it (BYPASSME_5 is 259 bits, the parser's
+  float64 keeps 53).
 
-  Encoding (from DBC: factor=0.1, offset=-779.6):
-    raw14 = round((angle_deg + 779.6) / 0.1)   range 0-16383 (zero-point raw14=7796)
-  CRCs (both poly=0x1D):
-    byte8  (CRC_X9B)    = crc8(bytes[9:16],  init=0xD1)  — covers counter
-    byte16 (BYPASSME_3) = crc8(bytes[17:24], init=0x05)  — covers angle+counter2
+    bytes 17-18  STEER_REQUEST, 14 bits, 0.1 deg, offset -779.6
+    byte 21      EPS_LKAS_ANGLE_ENABLE: 0x3F the EPS executes the angle, 0x1F idle
+    byte 22      EPS_LKAS_ANGLE_CFG: authority (MK4_STEER_CFG_*)
+    bytes 15, 23 low nibble: the same counter
+    bytes 8, 16  CRC of the 7 bytes that follow
 
-  EPS_LKAS_ANGLE_ENABLE/CFG gate whether the EPS acts on STEER_REQUEST. They MUST
-  mirror the camera's idle (passive) values while openpilot is not steering — sending
-  the active pair (0x3f/0xe5) when disengaged drives the EPS into angle-control mode
-  unrequested, which the camera flags as a fault and makes OEM AEB/ACC unavailable.
-"""
-  # STEER_REQUEST is a PHYSICAL value: the DBC signal (factor 0.1, offset -779.6) applies the
-  # scaling on pack. Pre-scaling here double-applies factor/offset -> a garbage angle the EPS
-  # rejects (it never grants authority, A_RX_STEER_REQUESTED stays != 1, wheel never moves).
-  # Just clip to the representable physical range and let the packer build the 14-bit raw.
-  steer_request = float(np.clip(apply_angle, -779.6, 16383 * 0.1 - 779.6))
-  new_counter = next_counter(camera_stock_values["COUNTER_1"])
-
-  # Not steering: always the idle pair, never the camera's. The stock camera asserts 0x3f on its own (OEM lane keep)
-  # while openpilot is off; copied here with our measured-wheel angle, the panda blocked every such frame and the EPS
-  # got no 0x12B at all (routes 1d4/1e8/1ec: 79-115 bursts of ~0.2 s per drive, ~700-1000 frames), and while
-  # controls were allowed it told the EPS to hold the current angle.
-  if lat_active:
-    angle_enable = 0x3F  # EPS executes the angle command
-  else:
-    angle_enable = 0x1F
-    angle_cfg = MK4_STEER_CFG_ZERO
-
-  values = {
-    "BYPASSME_1":             0,
-    "BYPASSME_2":             camera_stock_values["BYPASSME_2"],
-    "COUNTER_1":              new_counter,
-    "STEER_REQUEST":          steer_request,
-    "BYPASSME_4_HEAD":        int(camera_stock_values.get("BYPASSME_4_HEAD", 0x037007)),
-    "EPS_LKAS_ANGLE_ENABLE":  angle_enable,
-    "EPS_LKAS_ANGLE_CFG":     angle_cfg,
-    "BYPASSME_4_TAIL":        int(camera_stock_values.get("BYPASSME_4_TAIL", 0xF)),
-    "COUNTER_2":              new_counter,
-    "BYPASSME_5":    camera_stock_values.get("BYPASSME_5", 0),
-    "COUNTER_3":     camera_stock_values.get("COUNTER_3", 0),
-    "COUNTER_4":     camera_stock_values.get("COUNTER_4", 0),
-    "BYPASSME_6":    camera_stock_values.get("BYPASSME_6", 0),
-  }
-
-  # CRC_COUNTER (byte8) covers bytes 9-15; CRC_STEER (byte16) covers bytes 17-23.
-  dat = packer.make_can_msg("STEER_CMD", 0, values)[1]
-  values["CRC_STEER"]   = checksum(dat[17:24], 0x34)  # the CRC-8 0x1D of the 7 bytes, init 0x05 == xor_out 0x34
-  values["CRC_COUNTER"] = checksum(dat[9:16],  0x9B)  # init 0xD1 == xor_out 0x9B (MK3 CRC_X9B)
-
-  return packer.make_can_msg("STEER_CMD", CAN.main, values)
+  Not steering: always the idle pair, never the camera's. The camera asserts 0x3F on its own (OEM lane keep) while
+  openpilot is off, and with our angle that would tell the EPS to hold the wheel where it is."""
+  angle_raw = int(np.clip(round((apply_angle - MK4_STEER_ANGLE_OFFSET) * 10), 0, 0x3FFF))
+  b = bytearray(steer_stock_raw)
+  b[17] = angle_raw >> 6
+  b[18] = ((angle_raw & 0x3F) << 2) | (b[18] & 0x03)
+  b[21] = 0x3F if lat_active else 0x1F
+  b[22] = angle_cfg if lat_active else MK4_STEER_CFG_ZERO
+  counter = next_counter(b[15] & 0x0F)
+  b[15] = (b[15] & 0xF0) | counter
+  b[23] = (b[23] & 0xF0) | counter
+  b[8] = checksum(b[9:16], 0x9B)
+  b[16] = checksum(b[17:24], 0x34)
+  return 0x12B, bytes(b), CAN.main
 
 
 def create_steer_command(packer, CAN: CanBus, camera_stock_values, steer: float, steer_req: bool):
@@ -109,109 +90,71 @@ def create_steer_command(packer, CAN: CanBus, camera_stock_values, steer: float,
   return packer.make_can_msg("STEER_CMD", CAN.main, values)
 
 
-def create_longitudinal_command(packer, CAN, longitudinal_stock_values, accel, active, standstill, is_mk4: bool, regen: bool = False,
-                                braking: bool | None = None, longitudinal_stock_raw: bytes | None = None):
-  # the powertrain brake-vs-gas state fields were renamed in the MK4 DBC; the MK3 DBC still calls
-  # them BYPASSME_1 / BYPASS_ACC2 — reading the MK4 names unconditionally raised KeyError on MK3
-  # (same crash class create_buttons_command already guards against, in the other direction)
-  passthrough = ["SPEED_REAL", "COUNTER_BRAKE", "BYPASSME_2", "BYPASS_ACC1", "COUNTER_ACC"]
-  passthrough += ["BRAKE_GAS_STATE_2", "BRAKE_GAS_STATE"] if is_mk4 else ["BYPASSME_1", "BYPASS_ACC2"]
-  values = {s: longitudinal_stock_values[s] for s in passthrough}
-
-  # `braking` is the gas<->brake decision. MK4 computes it in carcontroller with a lift-off threshold + hysteresis
-  # (regen-lead); MK3 and any legacy caller falls back to the raw sign of accel (unchanged behavior).
-  if braking is None:
-    braking = accel < 0
-
-  brake_or_gas = longitudinal_stock_values["BRAKE_OR_GAS_REQ"]
-  brake_cmd = 0
-  accel_cmd = 0
-  if braking and active:
-    brake_or_gas = 13
-    brake_cmd = (accel * (107 - 41)) - 41
-  elif active:
-    brake_or_gas = 12
-    # `accel` here is already speed-normalized in carcontroller (actuators.accel / ACCEL_MAX=2). The [0.25,1]
-    # domain therefore put a ~0.5 m/s^2 throttle DEAD ZONE on the low end: GAS_CMD stayed 0 until
-    # actuators.accel >= ~0.5, so a normal stop->go creep (planner accel ~0.3-0.4) commanded zero throttle
-    # and the car barely launched from a stop (drive de: 66781/97435 positive-accel frames sent GAS_CMD=0).
-    # MK4: map the full positive range so any positive accel demand produces throttle. MK3 unchanged.
-    if is_mk4:
-      accel_cmd = np.interp(accel, [0.0, 1.0], [0, 4577])
-      # MK4: BRAKE_CMD's brake-OFF baseline is -41 (OEM sends -41 the whole time it's in gas mode, verified
-      # route_c0 median -41 over 14k frames). Leaving it at 0 in gas mode sends a non-off brake value, so the
-      # car braked while we were also commanding gas ("braking and accelerating at the same time", drive f6).
-      brake_cmd = -41
-    else:
-      accel_cmd = np.interp(accel, [0.25, 1], [0, 4577])
-  values |= {"BRAKE_OR_GAS_REQ": brake_or_gas, "BRAKE_CMD": brake_cmd, "GAS_CMD": accel_cmd}
-
-  if is_mk4:
-    # PHEV regen enable: the powertrain reads the brake-vs-gas STATE from the passthrough fields
-    # BRAKE_GAS_STATE / BRAKE_GAS_STATE_2 (formerly BYPASS_ACC2 / BYPASSME_1), NOT from BRAKE_OR_GAS_REQ. The
-    # builder otherwise copies the camera's stale value, so an openpilot brake request (REQ=13) on top of a
-    # "gas"-state copy is a combo the OEM never sends -> the e-motor stays in drive and never flips to
-    # generation (no regen). While actively commanding, drive these to the OEM's exact brake/gas-state values
-    # so regen activates while braking; the regen *amount* stays the powertrain's call (the driver's
-    # Low/Normal/Heavy setting). OEM-verified clean-binary across conditions: low-speed dd AND highway decel
-    # route_c0/route_55 -> brake = 0 / 131068 (regen on), gas/coast = 524288 / 131070. standstill lives in
-    # BYPASS_ACC1 (untouched). CRC-safe: BRAKE_GAS_STATE_2 in CRC_BRAKE_0xEF(data[9:16]), BRAKE_GAS_STATE in
-    # CRC_ACC_0x87(data[25:32]); both recomputed below.
-    # `regen` is carcontroller's light accel hysteresis (MK4_REGEN_ON/OFF) so BRAKE_GAS_STATE does not
-    # chatter on planner near-zero cruise accel (drive e6). Independent of BRAKE_OR_GAS_REQ sign(accel).
-    if active:
-      if regen:
-        values["BRAKE_GAS_STATE"] = 0
-        values["BRAKE_GAS_STATE_2"] = 131068
-      else:
-        values["BRAKE_GAS_STATE"] = 524288
-        values["BRAKE_GAS_STATE_2"] = 131070
-
-    # MK4: standstill encoding rides in the passthrough BYPASS_ACC1 field (left untouched); only
-    # STANDSTILL stays explicit. Same encoding as MK3's STANDSTILL_1 for the single signal.
-    standstill1 = longitudinal_stock_values["STANDSTILL"]
-    if braking and active:
-      standstill1 = 1 if standstill else 0
-    elif active:
-      standstill1 = 0
-    values["STANDSTILL"] = standstill1
-  else:
-    standstill1 = longitudinal_stock_values["STANDSTILL_1"]
-    standstill2 = longitudinal_stock_values["STANDSTILL_2"]
-    standstill3 = longitudinal_stock_values["STANDSTILL_3"]
-    if braking and active:
-      standstill1 = 1 if standstill else 0
-      standstill2 = 3 if standstill else 4  # 3 "active" 4 "inactive"
-      standstill3 = 0 if standstill else 1  # 0 "active" 1 "inactive"
-    elif active:
-      standstill1 = 0
-      standstill2 = 4
-      standstill3 = 1
+def create_longitudinal_command(packer, CAN, longitudinal_stock_values, accel, active, standstill):
+  """MK3. `accel` is the share of ACCEL_MAX (gas) or, negative, of ACCEL_MIN (brake)."""
+  values = {s: longitudinal_stock_values[s] for s in ("SPEED_REAL", "COUNTER_BRAKE", "BYPASSME_1", "BYPASSME_2", "BYPASS_ACC1",
+                                                      "BYPASS_ACC2", "COUNTER_ACC", "BRAKE_OR_GAS_REQ",
+                                                      "STANDSTILL_1", "STANDSTILL_2", "STANDSTILL_3")}
+  values |= {"BRAKE_CMD": 0, "GAS_CMD": 0}
+  if active and accel < 0:
     values |= {
-      "STANDSTILL_1": standstill1,
-      "STANDSTILL_2": standstill2,
-      "STANDSTILL_3": standstill3,
+      "BRAKE_OR_GAS_REQ": REQ_BRAKE,
+      "BRAKE_CMD": -BRAKE_RELEASED + accel * (BRAKE_MAX - BRAKE_RELEASED),
+      "STANDSTILL_1": 1 if standstill else 0,
+      "STANDSTILL_2": 3 if standstill else 4,
+      "STANDSTILL_3": 0 if standstill else 1,
+    }
+  elif active:
+    values |= {
+      "BRAKE_OR_GAS_REQ": REQ_GAS,
+      "GAS_CMD": np.interp(accel, [0.25, 1], [0, GAS_MAX]),
+      "STANDSTILL_1": 0,
+      "STANDSTILL_2": 4,
+      "STANDSTILL_3": 1,
     }
 
   data = packer.make_can_msg("ACC_CMD", 0, values)[1]
   values["CRC_BRAKE_0xEF"] = checksum(data[9:16], 0xEF)
   values["CRC_ACC_0x87"] = checksum(data[25:32], 0x87)
-
-  packed = packer.make_can_msg("ACC_CMD", 0, values)[1]
-  # MK4: DBC only models ~bytes 8-31. Packer zeros 0-7 and 32-63 — route 00000020 eng showed
-  # those camera bytes live (session/chrome). Keep the stock shell and overlay control block.
-  if is_mk4 and longitudinal_stock_raw is not None and len(longitudinal_stock_raw) >= 64 and len(packed) >= 32:
-    out = bytearray(longitudinal_stock_raw)
-    out[8:32] = packed[8:32]
-    # b16-23 is the opaque BYPASSME_2 block (own CRC@16 + counter@23, like every GWM 64-byte
-    # frame). Passing it through the parser as a 64-bit signal loses the low 11 bits to float64,
-    # so the packed b23 counter is DEAD 0x00 (route 57: 4137/4137 engaged frames, camera cycling)
-    # and receivers drop the frame — suspected Vmax/ICC icon killer. Our control fields don't
-    # live there (b9-15 + b24-31, each with its own CRC), so keep the camera's live block.
-    out[16:24] = longitudinal_stock_raw[16:24]
-    return 0x143, bytes(out), CAN.main
-
   return packer.make_can_msg("ACC_CMD", CAN.main, values)
+
+
+def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel: float, active: bool, standstill: bool,
+                                    regen: bool, braking: bool):
+  """MK4: the camera's ACC_CMD (0x143) with our gas or brake. Everything else stays the camera's, its counters and MAC
+  (bytes 56-63) included.
+
+    byte 9 low 5 bits           BRAKE_OR_GAS_REQ
+    bytes 10-12 (18 bits)       BRAKE_GAS_STATE_2
+    byte 12 bit 5               STANDSTILL
+    byte 13                     BRAKE_CMD, offset -181
+    bytes 27-28 low 13 bits     GAS_CMD, offset -192
+    bytes 29-31 (20 bits)       BRAKE_GAS_STATE
+    bytes 8, 24                 CRC of the 7 bytes that follow
+
+  The powertrain takes brake or gas from the two STATE fields, not from the request: with a brake request over a copied
+  gas state the e-motor stays in drive and never regenerates. `regen` is that state (carcontroller's MK4_REGEN_*)."""
+  b = bytearray(acc_cmd_stock_raw)
+  brake_cmd = gas_cmd = 0
+  if active:
+    # BRAKE_CMD stays at the released baseline in gas mode, as the camera sends it: 0 there braked under the gas
+    brake_cmd = -BRAKE_RELEASED
+    if braking:
+      brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
+    else:
+      gas_cmd = round(np.interp(accel, [0., 1.], [0, GAS_MAX]))
+    b[9] = (b[9] & 0xE0) | (REQ_BRAKE if braking else REQ_GAS)
+    b[10:12] = b"\x7F\xFF"
+    b[12] = (0x00 if regen else 0x80) | (0x20 if braking and standstill else 0x00) | (b[12] & 0x1F)
+    b[29:31] = b"\x00\x00" if regen else b"\x80\x00"
+    b[31] &= 0x0F
+  b[13] = brake_cmd + 181
+  gas_raw = gas_cmd + 192
+  b[27] = (b[27] & 0xE0) | (gas_raw >> 8)
+  b[28] = gas_raw & 0xFF
+  b[8] = checksum(b[9:16], 0xEF)
+  b[24] = checksum(b[25:32], 0x87)
+  return 0x143, bytes(b), CAN.main
 
 
 def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torque: float):

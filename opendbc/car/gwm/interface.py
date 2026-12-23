@@ -98,8 +98,9 @@ class CarInterface(CarInterfaceBase):
           # Camera ACC (0x2AB) on cam bus, re-TXed to main for the cluster (create_acc_cluster_mk4)
           if address == 0x2AB and src == 2:
             CS.acc_stock_raw = bytes(dat)
-          # ACC_CMD / LATERAL_STATE: keep raw camera frames so packer cannot zero unmodeled
-          # bytes that the OEM cluster uses for Vmax/ICC chrome (route 00000020 eng).
+          # STEER_CMD / ACC_CMD / LATERAL_STATE: raw camera frames, the packer would zero the bytes the DBC does not model
+          if address == 0x12B and src == 2:
+            CS.steer_cmd_stock_raw = bytes(dat)
           if address == 0x143 and src == 2:
             CS.acc_cmd_stock_raw = bytes(dat)
           if address == 0x23D and src == 2:
