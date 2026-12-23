@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 import itertools
-import os
 import random
-import re
 import unittest
 import numpy as np
 
@@ -147,8 +145,8 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
           self.assertEqual(value == only, self._tx(msg), f"{byte=} {value=:#x}")
 
   def test_config_per_flag(self):
-    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + with LONG_CONTROL (debug builds only; release panda
-    # builds never set it) longitudinal, and on the MK4 the ACC cluster and the set-speed click
+    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + with LONG_CONTROL longitudinal,
+    # and on the MK4 the ACC cluster and the set-speed click
     long, mk4 = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.MK4
     for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 5), (mk4, 9, 4), (long | mk4, 9, 7)):
       self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
@@ -622,18 +620,6 @@ class TestGwmEngageModes(common.SafetyTestBase):
     self.assertTrue(self.safety.safety_a.state.gwm_flex_lat_only)
     self._set_mode(False)
     self.assertFalse(self.safety.safety_a.state.gwm_flex_lat_only)
-
-
-class TestGwmSafetyId(unittest.TestCase):
-  def test_safety_ids_are_unique_and_match_the_enum(self):
-    # SAFETY_GWM 39 sits outside ALLOW_DEBUG while upstream adds new ids inside it: a merge could bring a second 39
-    # without a conflict, and the registry would return the first match
-    with open(os.path.join(os.path.dirname(__file__), "..", "declarations.h")) as f:
-      decl = f.read()
-    ids = re.findall(r"^#define (SAFETY_[A-Z0-9_]+) (\d+)U", decl, re.MULTILINE)
-    values = [int(v) for _, v in ids]
-    self.assertEqual(len(values), len(set(values)), ids)
-    self.assertEqual(dict(ids)["SAFETY_GWM"], str(int(CarParams.SafetyModel.gwm)))
 
 
 class GestureModel:

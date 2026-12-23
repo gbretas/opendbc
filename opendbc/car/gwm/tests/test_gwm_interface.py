@@ -9,8 +9,8 @@ from opendbc.car.gwm.values import CAR
 
 
 class TestGwmInterface(unittest.TestCase):
-  def _dashcam_only(self, candidate, main_bus, docs=False):
-    return CarInterface.get_params(candidate, gen_empty_fingerprint() | {0: main_bus}, [], True, False, docs).dashcamOnly
+  def _dashcam_only(self, candidate, main_bus, docs=False, is_release=False):
+    return CarInterface.get_params(candidate, gen_empty_fingerprint() | {0: main_bus}, [], True, is_release, docs).dashcamOnly
 
   def test_mk4_needs_its_own_messages(self):
     mk4 = FINGERPRINTS[CAR.GWM_HAVAL_H6_MK4][0]
@@ -18,6 +18,11 @@ class TestGwmInterface(unittest.TestCase):
     self.assertTrue(self._dashcam_only(CAR.GWM_HAVAL_H6_MK4, {}))
     for msg in MK4_ONLY_MSGS:
       self.assertTrue(self._dashcam_only(CAR.GWM_HAVAL_H6_MK4, {a: n for a, n in mk4.items() if a != msg}), hex(msg))
+
+  def test_dashcam_in_release(self):
+    # release pandas do not have the safety mode
+    for candidate in CAR:
+      self.assertTrue(self._dashcam_only(candidate, FINGERPRINTS[CAR.GWM_HAVAL_H6_MK4][0], is_release=True), candidate)
 
   def test_mk3_and_docs_do_not(self):
     self.assertFalse(self._dashcam_only(CAR.GWM_HAVAL_H6, {}))

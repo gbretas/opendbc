@@ -131,9 +131,11 @@ class CarInterface(CarInterfaceBase):
     ret.steerLimitTimer = 0.4
     ret.steerAtStandstill = False
 
+    ret.dashcamOnly = is_release  # the panda has this safety mode only in debug builds
+
     if candidate == CAR.GWM_HAVAL_H6_MK4:
       # the platform can be forced (FINGERPRINT env): never control a car without the MK4's own messages
-      ret.dashcamOnly = not docs and not MK4_ONLY_MSGS.issubset(fingerprint[0])
+      ret.dashcamOnly |= not docs and not MK4_ONLY_MSGS.issubset(fingerprint[0])
 
       ret.steerControlType = SteerControlType.angle
       # the EPS lags the command for less than a second at a time

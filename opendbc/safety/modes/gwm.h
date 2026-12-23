@@ -380,26 +380,18 @@ static safety_config gwm_init(uint16_t param) {
     {.msg = {{GWM_GAS_PEDAL, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
   };
 
-  // these describe the car, so release builds read them too
+  const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
   const uint16_t FLAG_GWM_MK4 = 2U;
   const uint16_t FLAG_GWM_FLEX_ENGAGE = 4U;
-  safety_setup.gwm_longitudinal = false;
+  safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);
   safety_setup.gwm_mk4 = GET_FLAG(param, FLAG_GWM_MK4);
   safety_setup.gwm_flex_engage = safety_setup.gwm_mk4 && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
   safety.gwm_gear_stalk_last = GWM_GEAR_STALK_DETENT;  // a lever already held is not a new pull
-#ifdef ALLOW_DEBUG
-  const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
-  safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);
-#endif
 
-  // FIXME: cppcheck thinks that gwm_longitudinal is always false. This is not true
-  // if ALLOW_DEBUG is defined but cppcheck is run without ALLOW_DEBUG
-  // cppcheck-suppress knownConditionTrueFalse
   safety_config ret = safety_setup.gwm_longitudinal ? BUILD_SAFETY_CFG(gwm_rx_checks, GWM_LONG_TX_MSGS) : \
                                                       BUILD_SAFETY_CFG(gwm_rx_checks, GWM_TX_MSGS);
   if (safety_setup.gwm_mk4) {
     SET_RX_CHECKS(gwm_mk4_rx_checks, ret);
-    // cppcheck-suppress knownConditionTrueFalse
     if (safety_setup.gwm_longitudinal) {
       SET_TX_MSGS(GWM_MK4_LONG_TX_MSGS, ret);
     }
