@@ -65,6 +65,8 @@ class CarInterface(CarInterfaceBase):
 
   def update(self, can_packets):
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
+      if can_packets and not isinstance(can_packets[0], (list, tuple)):  # a single packet, as the CANParser takes it
+        can_packets = [can_packets]
       # the CANParser reads a frame of any length, the panda only one of the DBC's
       sizes = {(cp.bus, addr): cp.dbc.addr_to_msg[addr].size for cp in self.can_parsers.values() for addr in cp.addresses}
       can_packets = [(t, [m for m in msgs if sizes.get((m[2], m[0]), len(m[1])) == len(m[1])]) for t, msgs in can_packets]

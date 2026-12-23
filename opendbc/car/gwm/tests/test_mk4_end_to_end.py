@@ -139,6 +139,10 @@ class TestMk4EndToEnd(unittest.TestCase):
       out = [dat for addr, dat, _ in self._apply(enabled=enabled) if addr == 0x23D]
       self.assertEqual([dat[19] for dat in out], [0x00 if enabled else 0x30])
 
+  def test_a_single_packet_is_a_list_of_one(self):
+    frame = self.packer.make_can_msg("DRIVE_GEAR", 0, {"DRIVE_MODE_GEAR_REAL": 1})
+    self.assertEqual(self.CI.update((self.t + 10_000_000, [frame])).gearShifter, structs.CarState.GearShifter.drive)
+
   def test_gears(self):
     gear = structs.CarState.GearShifter
     for value, expected in enumerate((gear.park, gear.drive, gear.neutral, gear.reverse)):
