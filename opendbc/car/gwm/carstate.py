@@ -166,7 +166,7 @@ class CarState(CarStateBase):
       # counts only in D and moving: every gear frame of this step and the last, as N and back to D in one step is a shift
       gear_all_d = drive_mode == 1 and all(g == 1 for g in cp.vl_all["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
       gear_d = gear_all_d and self.prev_gear_all_d
-      # every front wheel sample of this step and the last of the one before; the panda does not check the rear block's CRC
+      # every front wheel sample of this step and the last of the one before
       speeds = cp.vl_all["WHEEL_SPEEDS"]
       front_kph = min(cp.vl["WHEEL_SPEEDS"]["FRONT_LEFT_WHEEL_SPEED"], cp.vl["WHEEL_SPEEDS"]["FRONT_RIGHT_WHEEL_SPEED"])
       front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])

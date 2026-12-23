@@ -1,9 +1,4 @@
-"""MK4 cluster ICC icon (0x2AB re-TX): shown while ACC is engaged, gas override included; hidden otherwise.
-
-Route 1c8: while the driver held the gas with openpilot engaged, the re-TX passed the camera frame through
-(0x12 "available" / 0x2a override), so the ICC icon and Vmax dropped while ACC was still on; with openpilot
-off it showed the camera's stale set speed (115/101/93) as if ICC were on.
-"""
+"""MK4 cluster: the ICC icon and set speed (0x2AB) show while ACC is engaged, gas override included, and are hidden otherwise."""
 import unittest
 from types import SimpleNamespace
 

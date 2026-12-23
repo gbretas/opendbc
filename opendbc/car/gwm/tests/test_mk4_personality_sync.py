@@ -1,9 +1,5 @@
-"""MK4 personality follows the camera's follow-distance dash (0x2AB CAR_DISTANCE_SELECTION).
-
-Route 1e8: the wheel distance buttons moved the camera's dash up/down while openpilot cycled its personality one way
-on any press, so the cluster dashes and the personality drifted apart. With the camera's 0x2AB passed to the
-cluster untouched, the dash is the source of truth: openpilot steps its personality (one release per gap-adjust
-pulse, personality - 1 mod 3) until leadDistanceBars matches the dash (4 folded to 3).
+"""MK4: openpilot steps its personality until it matches the follow distance the camera shows on the cluster (0x2AB
+CAR_DISTANCE_SELECTION), one gap-adjust release per step.
 """
 import unittest
 

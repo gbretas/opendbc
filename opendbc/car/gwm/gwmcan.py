@@ -28,19 +28,15 @@ BRAKE_RELEASED = 41  # brake counts (-BRAKE_CMD) where braking starts; the MK4 c
 
 
 def next_counter(counter) -> int:
-  """GWM counters run 0-14 (the stock ECUs never send 15; upstream commaai/opendbc#3841 found the same on MK3).
-  Routes 1b5/1bc: our MK4 STEER_CMD sent 15 on ~6.5% of frames with % 16."""
+  """GWM counters run from 0 to 14"""
   return (int(counter) + 1) % 15
 
 
-# EPS_LKAS_ANGLE_CFG (byte 22) is a 0-100 ramp, 0x81 = 0 .. 0xE5 = 100, not a constant paired with 0x3F: the OEM camera
-# starts its LKA with 0x3F/0x81 and raises it +4 per 20 ms frame (0.5 s), and lowers it -6 per frame on exit (routes 1d4
-# 12:18, 1c8 33:34). We used to step 0x81 -> 0xE5. Whether the EPS scales its holding torque with it is unknown (the
-# camera never holds an intermediate value); copying the OEM entry ramp is within what the EPS already accepts, and every
-# hand-back then measures the EPS stiffness across the ramp (docs/mk4_lat_latch.md, "Authority byte"). Panda: unchecked.
+# EPS_LKAS_ANGLE_CFG (byte 22), 0 to 100 %. The camera raises it over 0.5 s when it starts to steer; so does openpilot
+# (docs/mk4_lat_latch.md, "Authority byte").
 MK4_STEER_CFG_ZERO = 0x81
 MK4_STEER_CFG_FULL = 0xE5
-MK4_STEER_CFG_RAMP_STEP = 4   # per 20 ms STEER_CMD frame, as the OEM camera
+MK4_STEER_CFG_RAMP_STEP = 4  # per 20 ms frame
 MK4_STEER_ANGLE_OFFSET = -779.6  # deg, STEER_REQUEST zero (gwm.h: raw 7796)
 
 
@@ -251,14 +247,13 @@ def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bo
   """MK4: the camera's LATERAL_STATE (0x23D) with our LKAS_STATE.
 
     byte 17 bits 3-5  LKAS_STATE
-    byte 19 bits 4-5  HANDS_OFF_WARNING: 3 while the cluster shows "Perdendo o controle. Assuma a direção" and chimes
+    byte 19 bits 4-5  HANDS_OFF_WARNING: 3 while the cluster tells the driver to take over and chimes
     byte 16           CRC of bytes 17-23"""
   b = bytearray(hud_stock_raw)
   if steer_required:
     b[17] = (b[17] & ~0x38) | 0x28  # 5
   elif lkas_standby and (b[17] & 0x38) == 0:
-    # After a full disengage show LKAS_STATE 1 instead of the camera's idle 0: 5 -> 0 sets off the
-    # cluster take-over alarm (route 1b5). Camera-owned states (drift-out warnings) still pass through.
+    # 5 -> 0 sets off the cluster's take-over alarm, 5 -> 1 does not. The camera's own warnings pass through.
     b[17] |= 0x08
   if hide_hands_off:
     b[19] &= ~0x30
@@ -267,9 +262,8 @@ def create_hud_command_mk4(CAN: CanBus, hud_stock_raw: bytes, steer_required: bo
 
 
 def create_speed_up_click_mk4(CAN: CanBus):
-  """One wheel-scroll UP click (WHEEL_ACC_BUTTONS 0x254, AP_INCREASE_SPEED_COMMAND) to the camera. A real click is a
-  single 0x254 frame with byte2 0x10 among all-zero ones (route 1e8); no counter or checksum. Panda allows only
-  this payload, only to the camera and only while controls are allowed."""
+  """One UP click of the wheel's speed scroll (WHEEL_ACC_BUTTONS): a single frame, no counter or checksum. The panda takes only
+  this payload."""
   return 0x254, bytes([0, 0, 0x10, 0, 0, 0, 0, 0]), CAN.camera
 
 

@@ -1,8 +1,5 @@
-"""MK4 gas/brake anti-dither: holding set speed must not flip BRAKE_OR_GAS_REQ on planner noise.
-
-Route 1d4: 405 REQ 12<->13 flips in 10 min engaged (every 0.1-0.4 s at 60-66 km/h on +/-0.01 m/s^2),
-each one a +/-0.2-0.3 m/s^2 jolt. The fix must not bring back the 13e-146 OEM ACC fault: a brake
-request held at the -41 brake-off baseline while accel >= 0.
+"""MK4 gas/brake anti-dither: at a steady speed, BRAKE_OR_GAS_REQ must not flip on planner noise, and a brake request must not
+stand with the brake released, which faults the stock ACC.
 """
 import unittest
 

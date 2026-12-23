@@ -296,7 +296,7 @@ class TestMk4EndToEnd(unittest.TestCase):
         self._no_engage(*steps)
 
   def test_rear_wheels_alone_do_not_make_the_car_move(self):
-    # the rear block's CRC is checked by neither layer, so motion is the front wheels'
+    # to engage, the front wheels have to turn
     stopped = self._stopped_in_d()
     for _ in range(3):
       self._update(self._wheels(0., 36.), stopped[1], ("GEAR_STALK", 0, REST))
