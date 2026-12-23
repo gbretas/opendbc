@@ -65,9 +65,9 @@ class TestMk4EndToEnd(unittest.TestCase):
   def _events(ret):
     return [(b.type, b.pressed) for b in ret.buttonEvents]
 
-  def test_light_stalk_up_is_a_cancel_next_to_a_personality_pulse(self):
-    # the dash (3) differs from the personality (1), so this same step also appends a gap-adjust pulse
-    self.CI.current_personality = 1
+  def test_light_stalk_up_is_a_cancel_next_to_a_distance_pulse(self):
+    # the dash (3) differs from openpilot's distance (1), so this same step also appends a button press
+    self.CI.distance_bars = 1
     ret = self._update(("GEAR_STALK", 0, UP), ("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
     self.assertTrue((BT.cancel, True) in self._events(ret))
     self.assertTrue((BT.gapAdjustCruise, True) in self._events(ret))
@@ -365,9 +365,9 @@ class TestMk4EndToEnd(unittest.TestCase):
     ret = self._update(("GEAR_STALK", 0, UP), ("GEAR_STALK", 0, REST))
     self.assertTrue((BT.cancel, True) in self._events(ret))
 
-  def test_no_personality_pulses_without_openpilot_long(self):
+  def test_no_distance_pulses_without_openpilot_long(self):
     self._ci(alpha_long=False)
-    self.CI.current_personality = 1
+    self.CI.distance_bars = 1
     for _ in range(100):
       ret = self._update(("ACC", 2, {"CAR_DISTANCE_SELECTION": 3}))
       self.assertNotIn(BT.gapAdjustCruise, [t for t, _ in self._events(ret)])

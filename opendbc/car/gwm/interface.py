@@ -34,8 +34,8 @@ class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
 
-  # frames between gap button presses, for leadDistanceBars to come back
-  GAC_SYNC_INTERVAL = 25
+  # frames between distance button presses, for leadDistanceBars to come back
+  DISTANCE_SYNC_INTERVAL = 25
 
   def __init__(self, CP):
     super().__init__(CP)
@@ -48,10 +48,10 @@ class CarInterface(CarInterfaceBase):
     self.acc_off_frames = 0
     self.recent_grab = 0
     self.last_desired_angle = 0.0
-    self.current_personality = 0
+    self.distance_bars = 0
     self.pcm_follow_distance = 0
-    self.press_gac_button = False
-    self.last_gac_press_frame = -self.GAC_SYNC_INTERVAL
+    self.distance_button = 0
+    self.last_distance_press_frame = -self.DISTANCE_SYNC_INTERVAL
 
   def apply(self, c: structs.CarControl, now_nanos: int | None = None) -> tuple[structs.CarControl.Actuators, list[CanData]]:
     CC = c
@@ -59,7 +59,7 @@ class CarInterface(CarInterfaceBase):
     self.lat_active = CC.latActive
     self.long_active = CC.longActive
     hud_control = CC.hudControl
-    self.current_personality = hud_control.leadDistanceBars
+    self.distance_bars = hud_control.leadDistanceBars
     self.last_desired_angle = float(CC.actuators.steeringAngleDeg)
     ret = super().apply(CC, now_nanos)
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
@@ -111,26 +111,25 @@ class CarInterface(CarInterfaceBase):
       self.steer_fault_temporary_counter = self.steer_fault_temporary_counter + 1 if fault else 0
       ret.steerFaultTemporary |= self.steer_fault_temporary_counter > 100
 
-    # The personality follows the dash's distance, which the wheel buttons move in the camera. selfdrived cycles it only with
-    # openpilot longitudinal.
+    # openpilot's distance follows the dash's, which the wheel buttons move in the camera. selfdrived takes the buttons only
+    # with openpilot longitudinal.
     if self.CP.openpilotLongitudinalControl:
-      append_button_events(ret, self.personality_sync_events())
+      append_button_events(ret, self.distance_sync_events())
     return ret
 
-  def personality_sync_events(self) -> list:
-    """One gap button press and release at a time until the personality matches the dash (1..4, 4 is shown as 3)"""
-    prev_gac_button = self.press_gac_button
-    if self.press_gac_button:
-      self.press_gac_button = False
-    else:
-      target_personality = min(int(self.pcm_follow_distance), 3)
-      # leadDistanceBars is 0 until the first apply()
-      out_of_sync = self.pcm_follow_distance > 0 and self.current_personality > 0 and target_personality != self.current_personality
-      if out_of_sync and (self.frame - self.last_gac_press_frame) >= self.GAC_SYNC_INTERVAL:
-        self.press_gac_button = True
-        self.last_gac_press_frame = self.frame
+  def distance_sync_events(self) -> list:
+    """One distance button press and release at a time until openpilot's bars match the dash (1..4). On the MK4 gapAdjustCruise is
+    one bar more and altButton2 one less. On the MK3 gapAdjustCruise cycles the 3 personalities, and 4 bars are shown as 3."""
+    prev_button, self.distance_button = self.distance_button, 0
+    mk4 = self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4
+    target = int(self.pcm_follow_distance) if mk4 else min(int(self.pcm_follow_distance), 3)
+    # the dash is 0 while it has no distance, and leadDistanceBars until the first apply()
+    out_of_sync = target > 0 and self.distance_bars > 0 and target != self.distance_bars
+    if not prev_button and out_of_sync and (self.frame - self.last_distance_press_frame) >= self.DISTANCE_SYNC_INTERVAL:
+      self.distance_button = 2 if mk4 and target < self.distance_bars else 1
+      self.last_distance_press_frame = self.frame
     self.frame += 1
-    return create_button_events(int(self.press_gac_button), int(prev_gac_button), {1: ButtonType.gapAdjustCruise})
+    return create_button_events(self.distance_button, prev_button, {1: ButtonType.gapAdjustCruise, 2: ButtonType.altButton2})
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
