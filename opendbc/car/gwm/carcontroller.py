@@ -52,6 +52,11 @@ MK4_BRAKE_ON_MS2 = -0.15
 MK4_BRAKE_OFF_MS2 = -0.03
 MK4_BRAKE_HYST_MIN_SPEED = 5.0  # m/s, below it and while stopping the sign of the accel decides
 
+# MK4: the PHEV19 brakes light requests harder than asked, -0.37 m/s^2 for -0.24 and -0.52 for -0.42. From -1 on it gives what
+# is asked.
+MK4_BRAKE_REQ_BP = [-3.5, -1.0, -0.5, -0.36, -0.16, 0.]
+MK4_BRAKE_REQ_V = [-3.5, -0.96, -0.43, -0.30, -0.11, 0.]
+
 
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
@@ -362,6 +367,8 @@ class CarController(CarControllerBase):
         self.accel = CarControllerParams.ACCEL_MIN * self.hold_brake / (gwmcan.BRAKE_MAX - gwmcan.BRAKE_RELEASED)
       elif self.start_frames > 0:
         self.accel = max(self.accel, CarControllerParams.MK4_START_ACCEL)
+      elif self.is_mk4 and self.accel < 0:
+        self.accel = float(np.interp(self.accel, MK4_BRAKE_REQ_BP, MK4_BRAKE_REQ_V))
       accel = self.accel / (CarControllerParams.ACCEL_MAX if self.accel >= 0 else -CarControllerParams.ACCEL_MIN)
       if self.is_mk4:
         braking = self.long_braking(self.accel, long_active, standstill, CS.out.vEgo)

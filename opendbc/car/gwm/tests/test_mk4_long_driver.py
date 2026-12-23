@@ -113,6 +113,12 @@ class TestMk4LongDriver(unittest.TestCase):
           sim.step(active=False, kph=36., stalk=STALK_DETENT)
           self.assertEqual(request, sim.run(10, LongCtrlState.pid, accel, kph=36.)[-1].request)
 
+  def test_only_light_brakes_are_toned_down(self):
+    # 66 counts at -3.5 m/s^2
+    for accel, brake in ((-0.25, 4), (-0.36, 6), (-0.5, 8), (-1., 18), (-2., 37), (-3.5, 66)):
+      with self.subTest(accel=accel):
+        self.assertEqual((REQ_BRAKE, 0, brake), LongSim().run(10, LongCtrlState.pid, accel, kph=36.)[-1][:3])
+
   def test_fault_when_the_camera_acc_goes_inactive(self):
     # the car then ignores openpilot's brake, unlike when available or already braking. At a standstill it stays put.
     sim = LongSim()
