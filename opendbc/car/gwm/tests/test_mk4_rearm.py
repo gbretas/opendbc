@@ -242,6 +242,16 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
     self.step(5)
     self.assertTrue(self.ret.steerFaultTemporary)
 
+  def test_refused_for_good_on_the_plan_warns_too(self):
+    # 2 deg off is no MK4_ANGLE_TRACK_ERR: only the re-arm giving up tells the driver, once the hands are off
+    self.refuse(for_good=True)
+    self.drift = 0.
+    self.step(400, plan=self.wheel - 2.)
+    self.assertTrue(self.CC.eps_rearm.gave_up)
+    self.assertTrue(self.ret.steerFaultTemporary)
+    self.step(20, lat=False)
+    self.assertFalse(self.ret.steerFaultTemporary)
+
 
 if __name__ == "__main__":
   unittest.main()

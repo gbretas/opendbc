@@ -92,8 +92,11 @@ class CarInterface(CarInterfaceBase):
       not_tracking = abs(ret.steeringAngleDeg - self.last_desired_angle) > MK4_ANGLE_TRACK_ERR
       fault = self.lat_active and not self.isEPSobeying and not hands_on and not_tracking
       self.steer_fault_temporary_counter = self.steer_fault_temporary_counter + 1 if fault else 0
+      # out of re-arm attempts: the EPS steers no more, however close to the plan the wheel is
+      refused = self.steer_fault_temporary_counter > MK4_EPS_FAULT_FRAMES or \
+                (cast(CarController, self.CC).eps_rearm.gave_up and not hands_on)
       # latched until disengage: the fault drops latActive, which zeroes the counter
-      self.mk4_eps_fault = self.enabled and (self.mk4_eps_fault or self.steer_fault_temporary_counter > MK4_EPS_FAULT_FRAMES)
+      self.mk4_eps_fault = self.enabled and (self.mk4_eps_fault or refused)
       ret.steerFaultTemporary |= self.mk4_eps_fault
     else:
       fault = self.lat_active and not self.isEPSobeying
