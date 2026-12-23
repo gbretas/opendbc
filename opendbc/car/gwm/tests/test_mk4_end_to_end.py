@@ -137,6 +137,13 @@ class TestMk4EndToEnd(unittest.TestCase):
     ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
     self.assertTrue(ret.brakePressed)
 
+  def test_standstill_is_the_wheels_alone(self):
+    # the panda's vehicle_moving reads the wheels, not the camera's standstill request
+    for kph, camera in ((0., 0), (0., 1), (5., 0), (5., 1)):
+      wheel_speeds = {f"{s}_WHEEL_SPEED": kph for s in ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")}
+      ret = self._update(("WHEEL_SPEEDS", 0, wheel_speeds), ("ACC_CMD", 2, {"STANDSTILL": camera}))
+      self.assertEqual(ret.standstill, kph == 0., (kph, camera))
+
   def test_a_detent_as_the_brake_comes_up_engages_nothing(self):
     # the brake down at the end of the last step and released in the detent's: the panda saw the detent with the brake down
     car = self._moving_in_d()

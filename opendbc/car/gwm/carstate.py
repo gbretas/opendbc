@@ -112,16 +112,9 @@ class CarState(CarStateBase):
       # so keep the sentinel rather than surface a possibly-bogus set speed
       ret.cruiseState.speed = -1
 
-    if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # ACC_CMD.STANDSTILL = camera's standstill request (1 only when actually stopped).
-      # Secondary source: covers the ~1 km/h rounding floor in the speed signal.
-      # The old ACC(0x2ab).STANDSTILL_1 was NOT standstill — it tracks driver lateral
-      # override (mirrors A_RX_STEER_REQUESTED==2), so it was 1 whenever hands were on the
-      # wheel. Using it here wrongly forced standstill while driving.
-      acc_standstill = bool(cp_cam.vl["ACC_CMD"]["STANDSTILL"])
-      ret.standstill = abs(ret.vEgoRaw) < 1e-3 or acc_standstill
-    else:
-      ret.standstill = abs(ret.vEgoRaw) < 1e-3
+    # the wheels alone, as the panda's vehicle_moving: the camera's standstill request (ACC_CMD) can differ from it, and a brake
+    # held at a stop would disengage one and not the other
+    ret.standstill = abs(ret.vEgoRaw) < 1e-3
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # GAS_PEDAL_CMD stays ~3.5% at idle (engine idle control) — use GAS_PEDAL_USER
