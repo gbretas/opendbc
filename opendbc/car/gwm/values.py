@@ -67,6 +67,9 @@ class GwmSafetyFlags(IntFlag):
   # MK4 steers by angle (14-bit STEER_REQUEST in STEER_CMD): the panda must validate the angle command
   # with steer_angle_cmd_checks_vm instead of decoding the MK3 torque bytes.
   ANGLE_CONTROL = 4
+  # "Flex" engage mode (openpilot param GwmEngageMode = flex): a gentle DOWN arms steering only (the brake keeps it),
+  # one detent pull is ACC, two within 1 s steering + ACC (the brake exits both). Only with OP_CRUISE.
+  FLEX_ENGAGE = 8
 
 
 @dataclass

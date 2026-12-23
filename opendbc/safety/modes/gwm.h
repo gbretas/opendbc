@@ -46,6 +46,10 @@
 //                      either both layers decide on the same last good values or this side is the one refusing ACC.
 //   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
 //                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
+//   gwm_flex_engage    "Flex" engage mode (FLAG_GWM_FLEX_ENGAGE, MK4 op-cruise only). A gentle DOWN released short of the
+//                      detent arms steering only (gwm_flex_lat_only): the brake keeps it, ACC stays blocked. A detent
+//                      arms steering + ACC as above, but there the brake exits controls (brake_keeps_controls follows
+//                      gwm_flex_lat_only). In both modes every pressed brake frame blocks ACC until the next detent.
 
 // called only for the RX checks with a counter: GWM_SPEED and GWM_ADAS_ACTIVATION, both at byte 7 (0-14)
 static uint8_t gwm_get_counter(const CANPacket_t *msg) {
@@ -217,6 +221,27 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
         }
       }
       safety.gwm_gear_stalk_detent_prev = stalk_detent;
+
+      // Flex: a gentle DOWN released short of the detent arms steering only, ACC stays blocked; a detent reached
+      // anywhere in the pull makes it steering + ACC, where the brake exits controls
+      if (safety_setup.gwm_flex_engage) {
+        if (stalk_detent) {
+          safety.gwm_flex_pull_detent = true;
+          safety.gwm_flex_lat_only = false;
+        } else if (position == GWM_GEAR_STALK_GENTLE) {
+          safety.gwm_flex_pull_gentle = true;
+        } else {
+          // only a release to rest: an UP (any UP code) ended controls above and arms nothing
+          if ((position == GWM_GEAR_STALK_REST) && safety.gwm_flex_pull_gentle && !safety.gwm_flex_pull_detent) {
+            enter_controls();
+            safety.gwm_flex_lat_only = true;
+            safety.gwm_long_blocked = true;
+          }
+          safety.gwm_flex_pull_gentle = false;
+          safety.gwm_flex_pull_detent = false;
+        }
+        safety.brake_keeps_controls = safety.gwm_flex_lat_only;
+      }
     }
   }
 }
@@ -353,11 +378,14 @@ static safety_config gwm_init(uint16_t param) {
   // or a release panda would run MK3 torque safety on the MK4 angle command. Only alpha longitudinal stays debug-only.
   const uint16_t FLAG_GWM_OP_CRUISE = 2U;
   const uint16_t FLAG_GWM_ANGLE_CONTROL = 4U;
+  const uint16_t FLAG_GWM_FLEX_ENGAGE = 8U;
   safety_setup.gwm_longitudinal = false;
   safety_setup.gwm_op_cruise = GET_FLAG(param, FLAG_GWM_OP_CRUISE);
   safety_setup.gwm_angle_control = GET_FLAG(param, FLAG_GWM_ANGLE_CONTROL);
-  // MADS: the brake ends ACC in selfdrived and here (gwm_long_blocked), not lateral
-  safety.brake_keeps_controls = safety_setup.gwm_op_cruise;
+  safety_setup.gwm_flex_engage = safety_setup.gwm_op_cruise && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
+  // Default mode (MADS): the brake ends ACC in selfdrived and here (gwm_long_blocked), not lateral. Flex: the brake
+  // keeps only a steering-only engagement (set per pull in gwm_rx_hook)
+  safety.brake_keeps_controls = safety_setup.gwm_op_cruise && !safety_setup.gwm_flex_engage;
   safety.gwm_long_blocked = true;  // no ACC before a detent (see the mode state above)
 #ifdef ALLOW_DEBUG
   const uint16_t FLAG_GWM_LONG_CONTROL = 1U;

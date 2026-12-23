@@ -348,6 +348,9 @@ typedef struct {
 
   bool gwm_long_blocked;
   bool gwm_gear_stalk_detent_prev;
+  bool gwm_flex_lat_only;     // Flex: armed by a gentle DOWN, steering only
+  bool gwm_flex_pull_gentle;  // Flex: the current pull went through the gentle DOWN
+  bool gwm_flex_pull_detent;  // Flex: the current pull reached the detent
 } SafetyState;
 
 typedef struct {
@@ -400,6 +403,7 @@ typedef struct {
   bool gwm_op_cruise;
   bool gwm_angle_control;
   bool gwm_longitudinal;
+  bool gwm_flex_engage;
 } SafetySetup;
 
 typedef struct {

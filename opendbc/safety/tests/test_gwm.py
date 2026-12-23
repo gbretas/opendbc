@@ -336,6 +336,175 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
 
+class TestGwmEngageModes(common.SafetyTestBase):
+  """Default and Flex engage modes (GwmEngageMode). Both: every pressed brake frame blocks active ACC until the next
+  detent, and any UP ends controls. Default: the detent arms steering + ACC and the brake keeps steering. Flex: a gentle
+  DOWN released short of the detent arms steering only (the brake keeps it), a detent arms steering + ACC and the brake
+  exits controls."""
+
+  TX_MSGS = None  # excluded from the cross-mode TX scan in common.py
+  DBC = "gwm_haval_h6_mk4_generated"
+  SAFETY_MODEL = CarParams.SafetyModel.gwm
+  BASE = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE | GwmSafetyFlags.ANGLE_CONTROL
+  SAFETY_PARAM = BASE
+
+  def _set_mode(self, flex):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, self.BASE | (GwmSafetyFlags.FLEX_ENGAGE if flex else 0))
+    self._rx(self._speed(10.))
+    self._stalk()
+
+  def _speed(self, speed):
+    return self.packer.make_can_msg_safety("WHEEL_SPEEDS", 0, {f"{p}_WHEEL_SPEED": speed * 3.6 for p in
+                                                               ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")})
+
+  def _stalk(self, position=STALK_REST):
+    self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position}))
+
+  def _brake(self, pressed):
+    self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
+
+  def _acc_ok(self):
+    return self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, {"GAS_CMD": 100, "BRAKE_CMD": 0})) and \
+           self._tx(self.packer.make_can_msg_safety("ACC_CMD", 0, {"GAS_CMD": 0, "BRAKE_CMD": -10}))
+
+  def _gentle_pull(self):
+    self._stalk(STALK_GENTLE)
+    self._stalk()
+
+  def _detent_pull(self):
+    self._stalk(STALK_GENTLE)
+    self._stalk(STALK_DETENT)
+    self._stalk(STALK_GENTLE)
+    self._stalk()
+
+  def test_flex_only_with_op_cruise(self):
+    self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.FLEX_ENGAGE)
+    self.assertFalse(self.safety.safety_a.state.brake_keeps_controls)
+    self._gentle_pull()
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_default_gentle_pull_arms_nothing(self):
+    self._set_mode(False)
+    self._gentle_pull()
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_default_brake_keeps_steering_blocks_acc(self):
+    self._set_mode(False)
+    self._detent_pull()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self._acc_ok())
+    self._brake(True)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+    self._brake(False)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+    self._detent_pull()
+    self.assertTrue(self._acc_ok())
+
+  def test_flex_gentle_pull_is_steering_only(self):
+    self._set_mode(True)
+    self._stalk(STALK_GENTLE)
+    self.assertFalse(self.safety.get_controls_allowed())  # arms on the release, not the press
+    self._stalk()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+    for pressed in (1, 1, 0):
+      self._brake(pressed)
+      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertFalse(self._acc_ok())
+
+  def test_flex_detent_brake_exits(self):
+    self._set_mode(True)
+    self._detent_pull()  # the release passes the gentle DOWN: still a detent pull
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self._acc_ok())
+    self._brake(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._brake(False)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+
+  def test_flex_gentle_after_detent_drops_acc(self):
+    self._set_mode(True)
+    self._detent_pull()
+    self._gentle_pull()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._acc_ok())
+    self._brake(True)
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_flex_detent_after_gentle_brake_exits(self):
+    self._set_mode(True)
+    self._gentle_pull()
+    self._detent_pull()
+    self.assertTrue(self._acc_ok())
+    self._brake(True)
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_flex_gentle_pull_with_brake_down(self):
+    # steering only arms with the brake down too, but never ACC
+    self._set_mode(True)
+    self._brake(True)
+    self._gentle_pull()
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._brake(False)
+    self.assertFalse(self._acc_ok())
+
+  def test_up_ends_everything_in_both_modes(self):
+    for flex in (False, True):
+      for pull in (self._gentle_pull, self._detent_pull):
+        with self.subTest(flex=flex, pull=pull.__name__):
+          self._set_mode(flex)
+          pull()
+          self.assertEqual(flex or pull == self._detent_pull, self.safety.get_controls_allowed())
+          for up in (STALK_UP_GENTLE, STALK_UP_FURTHER):
+            self._stalk(up)
+            self.assertFalse(self.safety.get_controls_allowed())
+            self._stalk()
+            self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_gentle_then_up_arms_nothing(self):
+    # GENTLE -> UP with no rest in between is no gentle release
+    self._set_mode(True)
+    self._stalk(STALK_GENTLE)
+    self._stalk(STALK_UP_GENTLE)
+    self._stalk()
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_unknown_bytes_arm_nothing(self):
+    codes = (STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER)
+    for position in range(256):
+      if position in codes:
+        continue
+      self._set_mode(True)
+      self._stalk(position)
+      self._stalk()
+      self.assertFalse(self.safety.get_controls_allowed(), f"{position=:#x}")
+
+  def test_brake_always_blocks_acc(self):
+    # both modes, every engagement: no active ACC with the pedal down
+    for flex in (False, True):
+      for pull in (self._gentle_pull, self._detent_pull):
+        with self.subTest(flex=flex, pull=pull.__name__):
+          self._set_mode(flex)
+          pull()
+          self._brake(True)
+          self.safety.set_controls_allowed(True)  # whatever the controls state, the brake blocks ACC
+          self.assertFalse(self._acc_ok())
+          self._brake(False)
+
+  def test_mode_change_resets_flex_state(self):
+    self._set_mode(True)
+    self._gentle_pull()
+    self.assertTrue(self.safety.safety_a.state.brake_keeps_controls)
+    self._set_mode(False)
+    self.assertFalse(self.safety.safety_a.state.gwm_flex_lat_only)
+    self.assertTrue(self.safety.safety_a.state.brake_keeps_controls)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.toyota, 0)
+    self.assertFalse(self.safety.safety_a.state.brake_keeps_controls)
+
+
 class TestGwmSafetyId(unittest.TestCase):
   def test_safety_ids_are_unique_and_match_the_enum(self):
     # SAFETY_GWM 39 sits outside ALLOW_DEBUG while upstream adds new ids inside it: a merge could bring a second 39
