@@ -67,7 +67,6 @@ class CarState(CarStateBase):
 
     # MK3 stalk
     self.prev_activation_lever_pulled = False
-    self.pull_ok = False  # no brake or cancel since the pull began
     self.main_on = False
     self.steer_pressed_latched = False
     self.lc_nudge_frames = 0
@@ -144,15 +143,12 @@ class CarState(CarStateBase):
       ret.steeringTorqueEps = cp.vl["RX_STEER_RELATED"]["B_RX_EPS_TORQUE"]
       ret.steeringPressed = abs(ret.steeringTorque) > 50
 
-      # engages on the release of the stalk, for a pull that the panda took
+      # as the panda: a fresh pull with the brake up
       lever_pulled = stalk["AP_ENABLE_COMMAND"] != 0
       if lever_pulled and not self.prev_activation_lever_pulled:
-        self.pull_ok = True
-      if stalk["AP_CANCEL_COMMAND"] or ret.brakePressed:
-        self.pull_ok = self.main_on = False
-      elif not lever_pulled and self.pull_ok:
-        self.pull_ok = False
         self.main_on = True
+      if stalk["AP_CANCEL_COMMAND"] or ret.brakePressed:
+        self.main_on = False
       self.prev_activation_lever_pulled = lever_pulled
       ret.cruiseState.available = self.main_on
       ret.cruiseState.enabled = self.main_on
