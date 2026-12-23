@@ -89,8 +89,8 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
     self.t = 0
     self.wheel = self.PLAN
     self.drift = 0.1  # deg per 20 ms toward 0 while nothing steers
-    self.refusing, self.for_good, self.idle = False, False, 0
     self.kph = 60.
+    self.refusing, self.for_good, self.idle = False, False, 0
     self.sent: list[tuple[bool, float, float]] = []  # (request, angle, wheel) per STEER_CMD
     self.ret = structs.CarState()
     self.step(lat=False)

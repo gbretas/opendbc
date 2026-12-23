@@ -73,7 +73,9 @@ class LongSim:
     for dat in sent:
       assert (dat[8], dat[24]) == (checksum(dat[9:16], 0xEF), checksum(dat[25:32], 0x87))
       assert self.safety.safety_tx_hook(libsafety_py.make_CANPacket(0x143, 0, dat)), f"the panda blocked {self.decode(dat)}"
-    return [self.decode(dat) for dat in sent]
+    cmds = [self.decode(dat) for dat in sent]
+    assert all(cmd.brake > 0 for cmd in cmds if cmd.request == REQ_BRAKE)
+    return cmds
 
   def run(self, steps, *args, **kwargs):
     return [cmd for _ in range(steps) for cmd in self.step(*args, **kwargs)]
@@ -119,6 +121,12 @@ class TestMk4LongDriver(unittest.TestCase):
     for accel, brake in ((-0.25, 4), (-0.36, 6), (-0.5, 8), (-1., 18), (-2., 37), (-3.5, 66)):
       with self.subTest(accel=accel):
         self.assertEqual((REQ_BRAKE, 0, brake), LongSim().run(10, LongCtrlState.pid, accel, kph=36.)[-1][:3])
+
+  def test_no_brake_request_with_the_brake_released(self):
+    # below MK4_BRAKE_HYST_MIN_SPEED the sign of the accel decides
+    for accel in (-0.001, -0.02, -0.035, -0.06):
+      with self.subTest(accel=accel):
+        self.assertEqual((REQ_BRAKE, 0, 1), LongSim().run(10, LongCtrlState.pid, accel, kph=10.)[-1][:3])
 
   def test_fault_when_the_camera_acc_goes_inactive(self):
     # the car then ignores openpilot's brake, unlike when available or already braking. At a standstill it stays put.

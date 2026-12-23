@@ -184,10 +184,10 @@ class CarController(CarControllerBase):
     if lat_active:
       # a lower rate at low speed, where the vehicle model's limits are wide and the wheel hunts
       max_rate = np.interp(v_kph, [P.MK4_ANGLE_RATE_V_LO, P.MK4_ANGLE_RATE_V_HI], [P.MK4_ANGLE_RATE_LOW, P.MK4_ANGLE_RATE_HIGH])
-      apply_angle = float(np.clip(apply_angle, self.apply_angle_last - max_rate, self.apply_angle_last + max_rate))
-    # start from the wheel on every engage
       # the jerk limit again: the accel limit after it moves the command by any step, as on an engage in a tight curve
       max_rate = min(max_rate, get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1), self.VM, P))
+      apply_angle = float(np.clip(apply_angle, self.apply_angle_last - max_rate, self.apply_angle_last + max_rate))
+    # start from the wheel on every engage
     self.angle_lpf = apply_angle if lat_active else CS.out.steeringAngleDeg
     return apply_angle
 

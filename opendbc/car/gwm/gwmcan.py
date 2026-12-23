@@ -144,7 +144,7 @@ def create_longitudinal_command_mk4(CAN: CanBus, acc_cmd_stock_raw: bytes, accel
   brake_cmd, gas_cmd = -BRAKE_RELEASED, 0  # released, in gas mode and inactive too, as the camera: 0 braked under the gas
   if active:
     if braking:
-      brake_cmd += round(accel * (BRAKE_MAX - BRAKE_RELEASED))
+      brake_cmd -= max(1, round(-accel * (BRAKE_MAX - BRAKE_RELEASED)))  # a brake request with the brake released faults the ACC
     else:
       gas_cmd = MK4_GAS_COAST + round(np.interp(accel, [0., 1.], [0, MK4_GAS_MAX]))
     b[9] = (b[9] & 0xE0) | (REQ_GAS if not braking else REQ_HOLD if hold else REQ_BRAKE)
