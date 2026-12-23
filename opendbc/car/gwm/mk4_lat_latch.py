@@ -28,7 +28,7 @@ MK4_LAT_AGREE_HOLD_FRAMES = 50
 MK4_LAT_ACTIVE_HAND_TORQUE = 80
 MK4_LAT_ACTIVE_HAND_FRAMES = 30
 
-# With openpilot's lane change on, torque toward the new lane is the nudge that starts it (139-205 seen), not a takeover.
+# With openpilot's lane change on, torque toward the new lane is the nudge that starts it, not a takeover.
 MK4_LAT_LC_GRAB = 220
 
 

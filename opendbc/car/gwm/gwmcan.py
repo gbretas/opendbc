@@ -44,8 +44,7 @@ MK4_STEER_ANGLE_OFFSET = -779.6  # deg, STEER_REQUEST zero (gwm.h: raw 7796)
 def create_steer_command_angle(CAN: CanBus, steer_stock_raw: bytes, apply_angle: float, lat_active: bool,
                                angle_cfg: int = MK4_STEER_CFG_FULL):
   """MK4: the camera's STEER_CMD (0x12B) with our angle, one counter step on. Everything else stays the camera's, its
-  freshness value and MAC (bytes 56-63) included; the DBC cannot carry it (BYPASSME_5 is 259 bits, the parser's
-  float64 keeps 53).
+  freshness value and MAC (bytes 56-63) included.
 
     bytes 17-18  STEER_REQUEST, 14 bits, 0.1 deg, offset -779.6
     byte 21      EPS_LKAS_ANGLE_ENABLE: 0x3F the EPS executes the angle, 0x1F idle

@@ -33,22 +33,21 @@ class CarControllerParams:
   MK4_ANGLE_LPF_V = [0., 20., 50., 80.]  # kph
   MK4_ANGLE_LPF_TAU = [0.25, 0.15, 0.08, 0.06]  # s
 
-  # largest lead of the command over the wheel: the EPS gives ~0.76 of an offset, and the model winds up on the rest
+  # largest lead of the command over the wheel, against windup when the EPS does not follow
   MK4_ANGLE_ERROR_MAX = 4.0  # deg
   MK4_ANGLE_ERROR_MAX_NOT_OBEYING = 1.0  # deg, while A_RX_STEER_REQUESTED is not 1
 
-  # MK4 standstill hold, as the stock ACC (2726 standstill frames of nGoline's drive 000000c8). Counts below the released
-  # brake, 66 at ACCEL_MIN.
+  # MK4 standstill hold, as the stock ACC. Counts below the released brake, 66 at ACCEL_MIN.
   MK4_HOLD_SPEED = 0.3        # m/s, below it a stopping openpilot holds
   MK4_HOLD_BRAKE = 40.        # counts
   MK4_HOLD_BRAKE_RATE = 10.   # counts/s
 
-  # MK4 pull-away: the wheels turn ~1.1 s after the gas comes on, however much gas (nGoline's drive 000000ce), and by then
-  # openpilot's planner may be stopping again. Once a start is clear, keep some gas on until they turn.
+  # MK4 pull-away: the wheels turn ~1.1 s after the gas comes on, however much gas, and by then openpilot's planner
+  # may be stopping again. Once a start is clear, keep some gas on until they turn.
   MK4_START_MIN_ACCEL = 0.2         # m/s^2, asked for this long before it counts as a start
   MK4_START_CONFIRM_FRAMES = 25     # 0.25 s
   MK4_START_FRAMES = 150            # 1.5 s at most
-  MK4_START_ACCEL = 0.67            # m/s^2: nGoline's GAS_CMD 1200, 1008 above MK4_GAS_COAST of the 3000 at ACCEL_MAX
+  MK4_START_ACCEL = 0.67            # m/s^2, GAS_CMD 1197
   MK4_START_CANCEL_ACCEL = -0.5     # m/s^2, a real brake request
   MK4_START_MOVING_SPEED = 0.1      # m/s
 

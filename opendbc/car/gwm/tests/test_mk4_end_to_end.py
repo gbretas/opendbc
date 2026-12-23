@@ -275,7 +275,7 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((self._wheels(0.), gear, ("GEAR_STALK", 0, DETENT)), (self._wheels(0.), gear, ("GEAR_STALK", 0, REST)))
 
   def test_a_malformed_detent_byte_engages_nothing(self):
-    # DOWN and FURTHER without their complements is no detent (0xC7's CRC goes unchecked), as in the panda
+    # DOWN and FURTHER without their complements is no detent, as in the panda
     car = self._moving_in_d()
     for position in (0x5B, 0x58, 0x7A, 0xDA, 0x5E):
       self._no_engage((*car, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position})), (*car, ("GEAR_STALK", 0, REST)))

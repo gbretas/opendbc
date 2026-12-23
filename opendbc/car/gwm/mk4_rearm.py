@@ -1,8 +1,7 @@
 """MK4 EPS re-arm: drops the angle request for a moment when the EPS has stopped following it.
 
-Once A_RX_STEER_REQUESTED leaves 1 under a standing request, the EPS does not come back to it, nor does it hold the plan: in
-254 min of logged steering it did so 88 times, for up to 49 s, and never recovered by itself. After 0.3 s without the request it followed the
-next one within 40 ms, all 62 times the driver's hands were off.
+Once A_RX_STEER_REQUESTED leaves 1 under a standing request, the EPS does not come back to it, nor does it hold the plan. After
+0.3 s without the request it follows the next one within 40 ms.
 
 It runs after the hand-off latch (mk4_lat_latch.py) and can only clear the request the latch lets through, never set it. It
 does nothing while the driver acts (hand on the wheel, brake, stalk UP).

@@ -190,7 +190,7 @@ CM_ SG_ 683 ACC_EXITED "the cluster chimes on it";
 CM_ SG_ 683 CAR_DISTANCE_SELECTION "0 until the camera is up";
 CM_ SG_ 683 ACC_SPEED_SELECTION "the set speed the cluster draws";
 CM_ SG_ 683 CRUISE_STATE_2 "2 also for most of a standstill that the ACC holds";
-CM_ SG_ 683 CRUISE_ENGAGED "high through every ACC and ICC run of nGoline's drives, low outside them";
+CM_ SG_ 683 CRUISE_ENGAGED "high while the ACC or ICC is on";
 CM_ SG_ 726 REGEN_LEVEL "driver's setting";
 CM_ SG_ 849 SEAT_BELT_DRIVER_STATE "1 unbuckled";
 VAL_ 161 STEERING_DIRECTION 0 "left" 1 "right";
