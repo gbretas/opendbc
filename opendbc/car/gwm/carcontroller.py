@@ -25,6 +25,7 @@ MK4_HANDS_ON_ANGLE_GAIN = 8  # per deg
 # controlsd drops latActive below 0.3 m/s: the lane keeping icon stays on through a stop
 MK4_HUD_STANDSTILL_SPEED = 0.5  # m/s
 MK4_ACC_ON = (3, 5)  # the camera's CRUISE_STATE_2: active, driver on the gas
+MK4_STOCK_ACC_FRAMES = 50  # openpilot engages well within this of the camera's ACC
 # The camera's set speed moves to the next multiple of 5 kph per click of the wheel. When openpilot raises its own on a gas
 # release, clicks are sent to the camera until it catches up.
 MK4_SPEED_SYNC_STEP = 5  # kph
@@ -91,6 +92,7 @@ class CarController(CarControllerBase):
 
     # cluster
     self.hud_steer = False
+    self.stock_acc_frames = 0       # the camera's ACC on with openpilot off
     self.cancel_stock_acc = False   # openpilot disengaged and the camera's ACC is still on
     self.camera_holds = False       # the camera's ACC holds the car at a standstill: its CRUISE_STATE_2 is mostly "available" then
     self.enabled_prev = False
@@ -292,7 +294,10 @@ class CarController(CarControllerBase):
       if CS.acc_cmd_stock_raws:
         self.camera_holds = CS.acc_cmd_stock_raws[-1][9] & 0x1F == gwmcan.REQ_HOLD
       stock_acc_on = acc_state in MK4_ACC_ON or self.camera_holds
-      self.cancel_stock_acc = stock_acc_on and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc)
+      # The same if openpilot refused the pull. Without openpilot longitudinal that is the driver's own ACC.
+      self.stock_acc_frames = self.stock_acc_frames + 1 if stock_acc_on and not CC.enabled else 0
+      refused = self.CP.openpilotLongitudinalControl and self.stock_acc_frames > MK4_STOCK_ACC_FRAMES
+      self.cancel_stock_acc = stock_acc_on and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc or refused)
 
       camera_exit_flag = CS.acc_stock_raw is not None and bool(CS.acc_stock_raw[17] & 0x04)
       self.update_quiet_cancel(CC, CS.out.gasPressed, acc_state == 1, camera_exit_flag)

@@ -8,7 +8,7 @@ from typing import cast
 from opendbc.can.dbc import SignalType
 from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
-from opendbc.car.gwm.carcontroller import CarController
+from opendbc.car.gwm.carcontroller import MK4_STOCK_ACC_FRAMES, CarController
 from opendbc.car.gwm.carstate import MK4_CRUISE_LONG_PRESS
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
 from opendbc.car.gwm.mk4_stalk import MK4_STALK_CODES, MK4_STALK_HOLD_FRAMES
@@ -621,7 +621,10 @@ class TestMk4EndToEnd(unittest.TestCase):
                   sent.append((bus, dat[5] >> 6 & 1, dat[7] & 0xF))
             return sent
 
-          self.assertEqual([], cancels(on, False))  # the driver's own ACC, openpilot never on
+          self.assertEqual([], cancels(on, False, MK4_STOCK_ACC_FRAMES))
+          # still on: a pull that openpilot refused, or the driver's own ACC without openpilot longitudinal
+          self.assertEqual(5 if alpha_long else 0, len(cancels(on, False)))
+          self.assertEqual([], cancels(off, False))
           self.assertEqual([], cancels(on, True))
           stalk = self.counters[("STEER_AND_AP_STALK", 0)]
           self.assertEqual([(2, 1, (stalk + i + 1) % 15) for i in range(5)], cancels(on, False))
