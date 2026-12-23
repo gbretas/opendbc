@@ -89,7 +89,7 @@ class CarController(CarControllerBase):
     self.regen_brake = False       # MK4: hysteretic REGEN state latch (BRAKE_GAS_STATE only; see MK4_REGEN_*)
     self.brake_mode = False        # MK4: last BRAKE_OR_GAS_REQ was brake (anti-dither; see MK4_BRAKE_*)
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
-    self.long_active_prev = False    # MK4: falling-edge detect for the MADS brake-cancel grace
+    self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
     self.cancel_demote_frames = 0    # MK4: frames left masking the camera's 0x0a standby step post-cancel (0x2AB)
     self.lkas_standby_frames = 0     # MK4: frames left showing LKAS_STATE 1 (not 0) after a full disengage (0x23D)
     self.exit_chime_frames = 0       # MK4: frames left hiding the camera's ACC-exit chime flag (0x2AB b17 0x04)
@@ -104,8 +104,8 @@ class CarController(CarControllerBase):
   def update_quiet_cancel(self, CC, gas_pressed: bool, camera_deactivated: bool = False, camera_exit_flag: bool = False):
     # Quiet-cancel grace: on disengage, mask the camera's 0x1a->0x0a step on the 0x2AB re-TX (see
     # create_acc_cluster_mk4) and land on 0x12 ("available"). Re-engage clears it immediately.
-    # MADS: a brake drops only longActive (enabled stays True for lateral), so the ACC grace must also
-    # arm on the longActive falling edge (routes 107/109: 0x1a->0x0a OEM chime on every MADS brake).
+    # ACC can also end with steering kept (longActive falls, enabled stays: Flex engage mode), so the ACC grace arms on the
+    # longActive falling edge too (routes 107/109: OEM chime on 0x1a->0x0a).
     # Not on gas: the gas override path (0x1a<->0x2a) is silent and must keep following the camera.
     if CC.longActive:
       self.cancel_demote_frames = 0
@@ -117,11 +117,11 @@ class CarController(CarControllerBase):
       # when it is shown 0x0a (off-state toggles with no recent session are silent) -- route 1b5 (cabin
       # mic): silent while 0x12 was masked, alarm 0.2 s after the 2 s grace ran out with the pedal still
       # down, alarm stopped at brake release. So hold the mask until the camera leaves 0x0a itself, and
-      # also while lateral stays engaged (a brake in lat-only would leak it).
+      # also while steering only is engaged.
       self.cancel_demote_frames = max(self.cancel_demote_frames - 1, 1)
     else:
       self.cancel_demote_frames = max(0, self.cancel_demote_frames - 1)
-    # LKAS standby is tied to the full disengage: MADS keeps lateral (and its HUD) through a brake.
+    # LKAS standby is tied to the full disengage.
     # Route 1b5: dropping LKAS_STATE 5 -> 0 on stalk UP set off the same alarm ~0.4 s later (the
     # steering request alone drops silently on every driver override); 5 -> 1 was silent on route 1b9.
     # But the cluster draws 1 as a red lane-keeping icon, so only bridge with it for ~2 s, then fall back
@@ -135,8 +135,7 @@ class CarController(CarControllerBase):
     # OEM "ACC exited" chime: on every ACC exit the camera sets 0x2AB b17 0x04 until ~0.5-2 s after the
     # brake is released, and the cluster double-beeps on it ~0.3 s after release unless the blinker is on.
     # Routes 1b5/1b9/1bb/1bc: 0x04 on all 12 ACC-exit brakes; chime on all but the blinker-held one and
-    # one where 0x04 cleared during a standstill before release. Lateral-only brakes never set it and
-    # are silent. The exit is the driver's own gesture and openpilot's UI already shows it, so hide the
+    # one where 0x04 cleared during a standstill before release. The exit is the driver's own gesture and openpilot's UI already shows it, so hide the
     # flag from the cluster until the camera clears it (30 s cap). Forced disengages still alert via openpilot.
     if CC.longActive:
       self.exit_chime_frames = 0
@@ -266,7 +265,7 @@ class CarController(CarControllerBase):
       self.speed_sync_last_op = op_kph
     else:
       self.speed_sync_last_op = None  # set speed hidden (disengaged): the next engage is not a rise (Neon X3)
-    # lat-only / disengaged: a stale set speed must not click on re-engage. Checked before the wait (a brake during it
+    # steering only / disengaged: a stale set speed must not click on re-engage. Checked before the wait (a brake during it
     # counts too), and the gas pedal's recent window covers the frames longActive takes to come back after a gas tap
     # mid-sync, which otherwise dropped the sync and left the camera behind (Neon S1).
     if not (CC.longActive or gas_pressed or self.speed_sync_gas_recent > 0):

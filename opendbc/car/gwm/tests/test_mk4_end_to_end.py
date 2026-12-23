@@ -132,20 +132,16 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse((BT.setCruise, True) in events)
 
   def test_a_brake_tap_drained_in_one_step_is_pressed(self):
-    # Fable: the panda ended ACC on the press frame, so selfdrived must see the brake even when the step ends released
+    # the panda disengaged on the press frame, so selfdrived must see the brake even when the step ends released
     car = self._moving_in_d()
     ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
     self.assertTrue(ret.brakePressed)
 
-  def test_a_detent_as_the_brake_comes_up_is_steering_only(self):
-    # Astra (council): the brake down at the end of the last step and released in the detent's: the panda saw the
-    # detent with the brake down (no ACC), so carstate must not engage ACC either
+  def test_a_detent_as_the_brake_comes_up_engages_nothing(self):
+    # the brake down at the end of the last step and released in the detent's: the panda saw the detent with the brake down
     car = self._moving_in_d()
     self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}))
-    events = self._events(self._update(*car, ("GEAR_STALK", 0, DETENT),
-                                       ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})))
-    self.assertTrue((BT.lkas, True) in events)
-    self.assertFalse((BT.setCruise, True) in events)
+    self._no_engage((*car, ("GEAR_STALK", 0, DETENT), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})))
 
   def _raw(self, *frames):
     """One card step of raw (address, bytes, bus) frames, for ones the packer cannot make (wrong length, bad CRC)."""
@@ -239,16 +235,12 @@ class TestMk4EndToEnd(unittest.TestCase):
       self._no_engage((*car, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position})), (*car, ("GEAR_STALK", 0, REST)))
 
   def test_a_corrupt_sample_inside_a_held_detent_is_no_release(self):
-    # Astra (round 4 confirmation): [brake, 5A] [brake up, 5B] [5A] [0F] armed ACC on the second 5A
+    # [brake, 5A] [brake up, 5B] [5A] [0F]: the second 5A is still the detent pulled with the brake down
     car = self._moving_in_d()
-    brake = ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1})
-    no_brake = ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0})
-    events = self._events(self._update(*car, brake, ("GEAR_STALK", 0, DETENT)))
-    self.assertTrue((BT.lkas, True) in events)
-    for step in ((no_brake, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": 0x5B})), (no_brake, ("GEAR_STALK", 0, DETENT)),
-                 (no_brake, ("GEAR_STALK", 0, REST))):
-      events = self._events(self._update(*car, *step))
-      self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
+    brake, no_brake = (("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": p}) for p in (1, 0))
+    self._no_engage((*car, brake, ("GEAR_STALK", 0, DETENT)),
+                    (*car, no_brake, ("GEAR_STALK", 0, {"GEAR_STALK_POSITION": 0x5B})),
+                    (*car, no_brake, ("GEAR_STALK", 0, DETENT)), (*car, no_brake, ("GEAR_STALK", 0, REST)))
 
   def test_a_corrupt_first_down_cannot_hide_a_shift_into_d(self):
     # Astra (confirmation 2): [N, 5B] [D] x4 [D, 5A] [D, 0F] engaged ACC: the shift's first DOWN was a corrupt byte
@@ -329,13 +321,11 @@ class TestMk4EndToEnd(unittest.TestCase):
                                        ("GEAR_STALK", 0, GENTLE)))
     self.assertFalse(any(t in (BT.setCruise, BT.lkas) for t, _ in events), events)
 
-  def test_a_brake_pressed_and_released_with_the_detent_is_steering_only(self):
-    # Fable: every brake frame of the step counts, not only the last
+  def test_a_brake_pressed_and_released_with_the_detent_engages_nothing(self):
+    # every brake frame of the step counts, not only the last
     car = self._moving_in_d()
-    events = self._events(self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}),
-                                       ("GEAR_STALK", 0, DETENT)))
-    self.assertTrue((BT.lkas, True) in events)
-    self.assertFalse((BT.setCruise, True) in events)
+    self._no_engage((*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}),
+                     ("GEAR_STALK", 0, DETENT)))
 
   def test_a_gas_press_drained_with_its_release_is_pressed(self):
     # Astra / Neon: the panda latches the pedal on every pressed frame, so carstate reads every frame too

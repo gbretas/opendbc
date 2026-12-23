@@ -20,7 +20,7 @@ Community port work for **GWM (Great Wall)** vehicles, with focus on the **2026 
 | Fingerprint / car ID | **Working** | Force fingerprint + CAN fingerprints; FW optional |
 | Lateral (angle) | **Working** | `SteerControlType.angle`, panda `ANGLE_CONTROL` |
 | Longitudinal (alpha) | **Working** | `openpilotLongitudinalControl`, `pcmCruise=False` (OP_CRUISE) |
-| Engage | **Working** | Gear stalk DOWN to the detent, gated on gear D + motion: brake up = steering + ACC, brake down = steering only |
+| Engage | **Working** | Gear stalk DOWN to the detent, gated on gear D + motion + brake up: steering + ACC |
 | Set-speed (OP) | **Working** | Wheel scroll ±5 km/h (synthetic long-press) |
 | Set-speed on OEM cluster | **In progress** | Camera `0x2AB` passed through untouched (MAC); UP clicks on `0x254` make the camera follow a gas-pedal raise |
 | Regen on brake (PHEV) | **Working** | Light hysteresis on regen enable bits only |
@@ -33,10 +33,10 @@ Community port work for **GWM (Great Wall)** vehicles, with focus on the **2026 
 ## Architecture (MK4)
 
 ```
-Engage:     GEAR_STALK position 0x5A, the DOWN detent (brake up = lat + ACC, brake down = lat) → panda OP_CRUISE arm
-Off:        any stalk UP (0xA1 cancel at the detent, GEAR_STALK STALK_UP for a light tap), in carstate and panda
+Engage:     GEAR_STALK position 0x5A, the DOWN detent, brake up (lat + ACC) → panda OP_CRUISE arm
+Off:        the brake or any stalk UP (0xA1 cancel at the detent, GEAR_STALK STALK_UP for a light tap), in openpilot and panda
 Lateral:    STEER_CMD angle (14-bit) @ main; idle pair 0x1F/0x81 whenever not steering; EPS keepalive 0x147 @ camera
-Long:       ACC_CMD (0x143) gas/brake + BRAKE_GAS_STATE for PHEV regen; brake ends ACC until the next detent
+Long:       ACC_CMD (0x143) gas/brake + BRAKE_GAS_STATE for PHEV regen
 Cluster:    camera ACC (0x2AB) re-TXed untouched while engaged (MAC); set-speed UP clicks (0x254) after a gas raise
 HUD lat:    LATERAL_STATE (0x23D) LKAS when latActive
 Distance:   wheel follow buttons move the camera's dash; the personality follows the dash (needs OP long)
@@ -268,9 +268,8 @@ heavily tested pattern — our *implementation* is a much thinner brand-local re
 | Action | Control |
 |--------|---------|
 | Engage steering + ACC | Gear stalk **DOWN** to the detent (in D, moving, foot off the brake) |
-| Engage steering only | The same detent with the brake down |
 | Off | Gear stalk **UP** (any) |
-| Brake | Ends ACC, keeps steering; the detent brings ACC back |
+| Off | **Brake** pedal |
 | Set-speed ± | Wheel scroll (±5 km/h) |
 | Personality / follow style | Distance buttons → **relaxed / standard / aggressive** |
 | Gas pedal | Longitudinal override (OEM may still announce) |

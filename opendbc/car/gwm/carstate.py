@@ -133,8 +133,7 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
     ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # any brake frame of the step: a press and release drained together still ends ACC in selfdrived, as the panda
-      # ended it on that frame (it keeps ACC blocked until the next detent)
+      # any brake frame of the step: a press and release drained together still disengages selfdrived, as it did the panda
       ret.brakePressed = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"])
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
@@ -210,16 +209,15 @@ class CarState(CarStateBase):
       # drains two frames must not lose the one carrying it (off is UP only).
       stalk_up = bool(cp.vl["GEAR_STALK"]["STALK_UP"]) or any(cp.vl_all["GEAR_STALK"]["STALK_UP"])
       cancel = mk4_stalk_cancel(cancel or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"]), stalk_up)
-      # MK4 does not use main_on (cruiseState.available follows the gear below); brake already ends ACC in
-      # selfdrived (MADS) without clearing available, which flooded wrongCarMode on route 00000016.
+      # MK4 does not use main_on (cruiseState.available follows the gear below)
     elif cancel or ret.brakePressed:
       self.main_on = False
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # MK4 runs its OWN cruise loop (pcmCruise=False): engagement + set-speed + personality come from
       # the wheel/stalk buttons, NOT the OEM ACC (which freezes its set speed once openpilot owns the car).
-      # One engage gesture, the DOWN detent of the stalk (msg 0xC7 GEAR_STALK, see mk4_stalk): brake up ->
-      # ButtonType.setCruise (lateral + ACC); brake down -> ButtonType.lkas (lateral only, MADS). A gentle DOWN is nothing.
+      # One engage gesture, the DOWN detent of the stalk with the brake up (msg 0xC7 GEAR_STALK, see mk4_stalk) ->
+      # ButtonType.setCruise. A gentle DOWN is nothing.
       # DOWN is the same physical motion as shifting N→D / R→D, so gate engagement to when the gear
       # is already D and the car is moving — a gear shift must not auto-engage.
       # every gear frame of this step and the last: N and back to D drained in one step is still a shift
@@ -233,11 +231,10 @@ class CarState(CarStateBase):
       # The step's stalk frames in bus order, judged fail-closed so that openpilot stays narrower than the panda (see
       # mk4_stalk): one event per step, from a fresh detent.
       stalk = cp.vl_all["GEAR_STALK"]
-      event = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
-                                         brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
-                                         cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
-                                         counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
-      gesture = {"acc": ButtonType.setCruise, "lat": ButtonType.lkas}[event] if event is not None else None
+      engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
+                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
+                                          cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
+                                          counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_RX_COUNTER))
 
       # Wheel scroll = set-speed +/-. Each momentary click is stretched into a synthetic long-press so
       # VCruiseHelper steps +/-5 km/h (see MK4_SCROLL_HOLD); a click while still held adds another cycle so
@@ -262,8 +259,7 @@ class CarState(CarStateBase):
       self.scroll_up_hold = max(0, self.scroll_up_hold - 1)
       self.scroll_down_hold = max(0, self.scroll_down_hold - 1)
       ret.buttonEvents = [
-        *([structs.CarState.ButtonEvent(pressed=True, type=gesture), structs.CarState.ButtonEvent(pressed=False, type=gesture)]
-          if gesture is not None else []),
+        *([structs.CarState.ButtonEvent(pressed=p, type=ButtonType.setCruise) for p in (True, False)] if engage else []),
         *create_button_events(speed_up, self.prev_speed_up, {1: ButtonType.accelCruise}),
         *create_button_events(speed_down, self.prev_speed_down, {1: ButtonType.decelCruise}),
         *create_button_events(int(cancel), self.prev_cancel, {1: ButtonType.cancel}),
@@ -292,8 +288,7 @@ class CarState(CarStateBase):
   def update_button_enable(self, buttonEvents):
     if not self.CP.pcmCruise:
       for b in buttonEvents:
-        # Detent press (setCruise) engages ACC. Wheel +/- only changes set-speed.
-        # A detent with the brake down is ButtonType.lkas (MADS, steering only) — not here.
+        # Detent press (setCruise) engages. Wheel +/- only changes set-speed.
         if b.type == ButtonType.setCruise and b.pressed:
           return True
     return False

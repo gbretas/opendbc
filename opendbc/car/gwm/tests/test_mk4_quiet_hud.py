@@ -30,14 +30,14 @@ class TestMk4QuietCancel(unittest.TestCase):
       self.cc.update_quiet_cancel(_cc(enabled, long_active), gas, cam_deactivated, exit_flag)
 
   def test_exit_chime_hidden_until_camera_clears_it(self):
-    # route 1bc: brake drops ACC, camera raises b17 0x04 ~0.2 s later and drops it ~0.5-2 s after release
+    # route 1bc: on a brake the camera raises b17 0x04 ~0.2 s later and drops it ~0.5-2 s after the release
     self._step(True, True, n=5)
-    self._step(True, False)
-    self._step(True, False, n=20)
+    self._step(False, False)
+    self._step(False, False, n=20)
     self.assertGreater(self.cc.exit_chime_frames, 0)
-    self._step(True, False, exit_flag=True, n=400)
+    self._step(False, False, exit_flag=True, n=400)
     self.assertGreater(self.cc.exit_chime_frames, 0)
-    self._step(True, False)
+    self._step(False, False)
     self.assertEqual(self.cc.exit_chime_frames, 0)
 
   def test_exit_chime_after_stalk_up(self):
@@ -58,14 +58,14 @@ class TestMk4QuietCancel(unittest.TestCase):
     self._step(True, False, gas=True, exit_flag=True, n=5)
     self.assertEqual(self.cc.exit_chime_frames, 0)
 
-  def test_lat_only_brake_does_not_arm_exit_chime(self):
+  def test_steering_only_does_not_arm_exit_chime(self):
     self._step(True, False, n=300)
     self._step(True, False, exit_flag=True, n=5)
     self.assertEqual(self.cc.exit_chime_frames, 0)
 
-  def test_mads_brake_arms_acc_demote_only(self):
+  def test_acc_ended_with_steering_kept_arms_acc_demote_only(self):
     self._step(True, True, n=5)
-    self._step(True, False)  # brake: MADS keeps lateral, only ACC drops
+    self._step(True, False)
     self.assertGreater(self.cc.cancel_demote_frames, 0)
     self.assertEqual(self.cc.lkas_standby_frames, 0)
 
@@ -100,10 +100,10 @@ class TestMk4QuietCancel(unittest.TestCase):
   def test_mask_holds_while_brake_keeps_camera_deactivated(self):
     # route 1b5: camera sat at 0x0a for 2.4-4.1 s with the pedal down; the 2 s grace alone leaked it
     self._step(True, True, n=5)
-    self._step(True, False, cam_deactivated=True, n=500)
+    self._step(False, False, cam_deactivated=True, n=500)
     self.assertGreater(self.cc.cancel_demote_frames, 0)
-    self._step(True, False, cam_deactivated=False)  # brake released: camera moves to 0x12 itself
-    self._step(True, False, n=200)
+    self._step(False, False, cam_deactivated=False)  # brake released: camera moves to 0x12 itself
+    self._step(False, False, n=200)
     self.assertEqual(self.cc.cancel_demote_frames, 0)
 
   def test_long_hold_does_not_bank_the_grace(self):
@@ -113,12 +113,7 @@ class TestMk4QuietCancel(unittest.TestCase):
     self._step(False, False)  # brake released
     self.assertEqual(self.cc.cancel_demote_frames, 0)
 
-  def test_mask_holds_after_stalk_up_with_brake(self):
-    self._step(True, True, n=5)
-    self._step(False, False, cam_deactivated=True, n=500)
-    self.assertGreater(self.cc.cancel_demote_frames, 0)
-
-  def test_lat_only_brake_is_masked_without_an_edge(self):
+  def test_steering_only_masks_a_deactivated_camera_without_an_edge(self):
     self._step(True, False, n=300)
     self._step(True, False, cam_deactivated=True)
     self.assertGreater(self.cc.cancel_demote_frames, 0)

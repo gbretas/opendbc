@@ -317,15 +317,9 @@ static void disengage_on_press(bool pressed, bool *pressed_prev, bool while_held
 
 static void generic_rx_checks(void) {
   safety.gas_pressed_prev = safety.gas_pressed;
-  // brake and regen also exit controls while held and moving, unless the mode keeps controls on the brake
-  // (GWM MK4 op-cruise: the brake ends longitudinal only, which gwm_tx_hook blocks)
-  if (safety.brake_keeps_controls) {
-    safety.brake_pressed_prev = safety.brake_pressed;
-    safety.regen_braking_prev = safety.regen_braking;
-  } else {
-    disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
-    disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
-  }
+  // brake and regen also exit controls while held and moving
+  disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
+  disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
   disengage_on_press(safety.steering_disengage, &safety.steering_disengage_prev, false);
 }
 

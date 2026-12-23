@@ -33,23 +33,14 @@
 //                      (GWM_GEAR_STALK) instead of the FURTHER_DOWN-only msg 161 bit47.
 //   gwm_angle_control  MK4 steers by angle (FLAG_GWM_ANGLE_CONTROL): STEER_CMD carries a 14-bit angle at bytes 17-18
 //                      instead of the MK3 10-bit torque at bytes 12-13.
+//   gwm_flex_engage    "Flex" engage mode (FLAG_GWM_FLEX_ENGAGE, MK4 op-cruise only): a gentle DOWN released short of the
+//                      detent arms steering only, a detent steering + ACC. In the default mode only the detent arms.
+// Both modes only change how controls start. The brake (generic_rx_checks), any stalk UP and a 0xA1 cancel end all of
+// them, and they come back only on a new gesture that ends with the brake up: controls are never allowed with it down.
+// The pull rules here are coarse: carstate's (mk4_stalk) are strictly narrower (moving, in D, no brake or cancel anywhere
+// in the card step) and read the same frames (same length, CRC and counter checks).
 // Runtime state (safety, zeroed on every mode change):
-//   gwm_long_blocked   MK4 op-cruise: the panda's own ACC authorization, independent of selfdrived (MADS can engage
-//                      steering only, so controls_allowed alone does not mean ACC was asked for). Starts blocked;
-//                      every pressed brake frame blocks it (MADS keeps steering), and a fresh DOWN detent enters
-//                      controls and, with the brake up, unblocks it. Controls come back only by a detent, so whatever
-//                      ends them (any stalk UP, a 0xA1 cancel, heartbeat, RX, relay) needs no write here. These rules
-//                      are deliberately coarse: carstate's (mk4_stalk) are strictly narrower (moving, in D, no brake
-//                      or cancel anywhere in the card step) and read the same frames (same length, CRC and counter
-//                      checks), so nothing here has to be copied into openpilot. Not covered (see mk4_stalk): a bad
-//                      frame or a heartbeat drop ends controls here but not in openpilot, and a lost frame; in each,
-//                      either both layers decide on the same last good values or this side is the one refusing ACC.
-//   brake_keeps_controls  core flag (generic_rx_checks): the brake / regen does not exit controls. Set for MK4
-//                      op-cruise only: lateral stays on, gwm_tx_hook rejects active longitudinal instead.
-//   gwm_flex_engage    "Flex" engage mode (FLAG_GWM_FLEX_ENGAGE, MK4 op-cruise only). A gentle DOWN released short of the
-//                      detent arms steering only (gwm_flex_lat_only): the brake keeps it, ACC stays blocked. A detent
-//                      arms steering + ACC as above, but there the brake exits controls (brake_keeps_controls follows
-//                      gwm_flex_lat_only). In both modes every pressed brake frame blocks ACC until the next detent.
+//   gwm_flex_lat_only  the current engagement came from a gentle DOWN: gwm_tx_hook rejects active longitudinal
 
 // called only for the RX checks with a counter: GWM_SPEED and GWM_ADAS_ACTIVATION, both at byte 7 (0-14)
 static uint8_t gwm_get_counter(const CANPacket_t *msg) {
@@ -144,9 +135,6 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, GWM_BRAKE, GWM_MAIN_BUS)) {
     safety.brake_pressed = GET_BIT(msg, 11U);
-    if (safety.brake_pressed) {
-      safety.gwm_long_blocked = true;
-    }
   }
 
   // EPS motor torque (MK3 B_RX_EPS_TORQUE), for the MK3 torque limits only: the MK4 steers by angle and its DBC has
@@ -173,13 +161,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
       update_sample(&safety.angle_meas, angle_meas_new);
     }
 
-    // Cancel (UP / lateral button) always disarms. Brake disarms stock/MK3 cruise only.
-    // MK4 OP_CRUISE: generic_rx_checks also skips brake (brake_keeps_controls) so controls_allowed survives the
-    // pedal. gwm_tx_hook rejects active long from the brake until the next detent (gwm_long_blocked). If selfdrived
-    // dies: heartbeat timeout; UP still disarms.
     bool cancel_button = GET_BIT(msg, 46U);
     if (safety_setup.gwm_op_cruise) {
-      // MK4 engages on the GEAR_STALK detent below; the UP detent's cancel ends everything
+      // MK4 engages on the gear stalk below; the UP detent's cancel ends everything
       if (cancel_button) {
         exit_controls();
       }
@@ -197,10 +181,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // MK4 op-cruise: a fresh DOWN detent of the gear stalk enters controls (resetting the heartbeat count) and, with the
-  // brake up, authorizes ACC; a gentle DOWN short of the detent is nothing (carstate's single engage gesture).
-  // Cancel disarms via GWM_ADAS_ACTIVATION above (UP detent) and
-  // STALK_UP here (any UP); brake does not (MADS keeps steering, gwm_tx_hook rejects active ACC instead).
+  // MK4 op-cruise: the gear stalk starts controls, only with the brake up, and any UP ends them
   if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
     // Any stalk UP turns everything off, as in carstate (mk4_stalk_cancel): a light tap sets only STALK_UP, the
     // 0xA1 cancel bit needs the UP detent (route 1b9).
@@ -208,39 +189,32 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     if (stalk_up) {
       exit_controls();
     }
-    // a byte the lever never sends is no detent, and no release of a held one (Astra: a corrupt sample inside a
-    // detent held past the brake release must not make the next detent frame a fresh edge)
+    // a byte the lever never sends is no detent, and no release of a held one: a corrupt sample inside a detent held
+    // past the brake release must not make the next detent frame a fresh edge
     uint8_t position = msg->data[1];
     if (gwm_gear_stalk_code(position)) {
       bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
-      if (stalk_detent && !safety.gwm_gear_stalk_detent_prev) {
+      if (stalk_detent && !safety.gwm_gear_stalk_detent_prev && !safety.brake_pressed) {
         enter_controls();
-        // with the brake down, steering only (MADS); a detent held past the brake release has no new edge
-        if (!safety.brake_pressed) {
-          safety.gwm_long_blocked = false;
-        }
+        safety.gwm_flex_lat_only = false;
       }
       safety.gwm_gear_stalk_detent_prev = stalk_detent;
 
-      // Flex: a gentle DOWN released short of the detent arms steering only, ACC stays blocked; a detent reached
-      // anywhere in the pull makes it steering + ACC, where the brake exits controls
       if (safety_setup.gwm_flex_engage) {
         if (stalk_detent) {
           safety.gwm_flex_pull_detent = true;
-          safety.gwm_flex_lat_only = false;
         } else if (position == GWM_GEAR_STALK_GENTLE) {
           safety.gwm_flex_pull_gentle = true;
         } else {
           // only a release to rest: an UP (any UP code) ended controls above and arms nothing
-          if ((position == GWM_GEAR_STALK_REST) && safety.gwm_flex_pull_gentle && !safety.gwm_flex_pull_detent) {
+          bool gentle_pull = safety.gwm_flex_pull_gentle && !safety.gwm_flex_pull_detent;
+          if ((position == GWM_GEAR_STALK_REST) && gentle_pull && !safety.brake_pressed) {
             enter_controls();
             safety.gwm_flex_lat_only = true;
-            safety.gwm_long_blocked = true;
           }
           safety.gwm_flex_pull_gentle = false;
           safety.gwm_flex_pull_detent = false;
         }
-        safety.brake_keeps_controls = safety.gwm_flex_lat_only;
       }
     }
   }
@@ -307,16 +281,11 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     uint8_t request = msg->data[9] & 0x1FU;  // BRAKE_OR_GAS_REQ
     int brake_raw = 181 - (int)msg->data[13];
     int gas_raw = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
-    // OP_CRUISE + user brake: keep lat (controls_allowed) but reject active ACC.
-    // Expect a 1-2 frame rejection burst on every brake application: this fires the moment
-    // brake_pressed goes high, while CC.longActive only drops after the selfdrived->controlsd
-    // round trip, so in-flight active frames (gas mode sends BRAKE_CMD=-41, i.e. brake_raw=41)
-    // are still on the wire. Benign, not a fault.
-    // gwm_long_blocked extends this past the release, until the next detent (see the mode state above).
-    if (safety_setup.gwm_op_cruise && (safety.brake_pressed || safety.gwm_long_blocked)) {
-      violation = (gas_raw != GWM_LONG_LIMITS.inactive_gas) || (brake_raw != 0);
-    } else {
-      violation = longitudinal_brake_checks(brake_raw, GWM_LONG_LIMITS) || longitudinal_gas_checks(gas_raw, GWM_LONG_LIMITS);
+    violation = longitudinal_brake_checks(brake_raw, GWM_LONG_LIMITS) || longitudinal_gas_checks(gas_raw, GWM_LONG_LIMITS);
+
+    // steering only: no active longitudinal
+    if (safety.gwm_flex_lat_only) {
+      violation |= (gas_raw != GWM_LONG_LIMITS.inactive_gas) || (brake_raw != 0);
     }
 
     // never gas and brake at once: each only with its own request, and nothing with any other
@@ -403,10 +372,6 @@ static safety_config gwm_init(uint16_t param) {
   safety_setup.gwm_op_cruise = GET_FLAG(param, FLAG_GWM_OP_CRUISE);
   safety_setup.gwm_angle_control = GET_FLAG(param, FLAG_GWM_ANGLE_CONTROL);
   safety_setup.gwm_flex_engage = safety_setup.gwm_op_cruise && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
-  // Default mode (MADS): the brake ends ACC in selfdrived and here (gwm_long_blocked), not lateral. Flex: the brake
-  // keeps only a steering-only engagement (set per pull in gwm_rx_hook)
-  safety.brake_keeps_controls = safety_setup.gwm_op_cruise && !safety_setup.gwm_flex_engage;
-  safety.gwm_long_blocked = true;  // no ACC before a detent (see the mode state above)
 #ifdef ALLOW_DEBUG
   const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
   safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);

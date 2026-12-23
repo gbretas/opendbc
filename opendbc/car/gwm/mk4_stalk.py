@@ -1,29 +1,25 @@
 """MK4 gear-stalk gestures: the DOWN detent engages steering + ACC, any UP turns everything off.
 
-There is one engage gesture: the lever pulled to the DOWN detent. A gentle DOWN short of it does nothing, so a brush of
-the lever never engages. Steering only is MADS's: the brake ends ACC and keeps steering, and a detent reached with the
-brake down engages steering only.
+A gentle DOWN short of the detent does nothing, so a brush of the lever never engages, and neither does a detent reached
+with the brake down. The brake turns everything off in selfdrived and in the panda.
 
 Two layers judge the stalk, and openpilot's rules are strictly narrower than the panda's, so on the frames both accept
-openpilot does not have ACC while the panda blocks it, whatever order the frames come in and however card splits them
-into steps:
-- the panda (safety/modes/gwm.h) keeps the coarse rules: a fresh detent arms controls and, with the brake up,
-  authorizes ACC; every pressed brake frame, any UP, a 0xA1 cancel or a controls drop revokes ACC;
-- carstate judges each card step fail-closed (Mk4StalkGestures): ACC needs a fresh detent in a pull whose every step
-  was moving (every CRC-checked front-wheel sample of the step and the last of the step before), in D (every gear
-  frame of the step and the last), with no cancel and a clean counter history on 0x13B / 0xA1, and no pressed brake
-  frame in the detent's step nor at the end of the one before.
+openpilot is not engaged while the panda refuses it, whatever order the frames come in and however card splits them into
+steps:
+- the panda (safety/modes/gwm.h) keeps the coarse rules: a fresh detent with the brake up arms controls; the brake, any UP
+  or a 0xA1 cancel ends them;
+- carstate judges each card step fail-closed (Mk4StalkGestures): a fresh detent in a pull whose every step was moving
+  (every CRC-checked front-wheel sample of the step and the last of the step before), in D (every gear frame of the step
+  and the last), with no cancel and a clean counter history on 0x13B / 0xA1, and no pressed brake frame in the detent's
+  step nor at the end of the one before.
 Both read the same frames: interface.update drops the frames whose length is not the DBC's (the panda accepts no
 other), and the CANParser drops the RX-checked ones with a bad CRC, or a counter that does not follow on 0x13B / 0xA1,
 as the panda does. The two counter histories start apart (card parses before pandad sets the safety mode, which
 zeroes the panda's), so they can disagree on a frame for a while: no pull counts until the parser's history is clean.
-The gates are for entry only: leaving ACC is the brake or any UP.
-Not covered, by design (closing them needs openpilot to read the panda's authorization):
-- a bad frame drops the panda's controls but not openpilot's: openpilot raises controlsMismatch after 0.5 s, unless a
-  detent re-arms both first (with the brake down, both are steering only: the brake already ended openpilot's ACC);
-- a frame lost between the panda and card, or dropped as bad by both: the gesture is judged on the last good values;
-- a heartbeat drop across a pull held over ~2-3 s.
-In each, either both layers decide on the same last good values, or the panda is the one refusing ACC.
+Not covered, by design (closing them needs openpilot to read the panda's authorization); in each the panda is the one
+refusing, and openpilot raises controlsMismatch after 0.5 s:
+- a bad frame, or a heartbeat drop across a pull held over ~2-3 s, drops the panda's controls but not openpilot's;
+- a frame lost between the panda and card.
 """
 from __future__ import annotations
 
@@ -39,8 +35,7 @@ MK4_STALK_CODES = (MK4_STALK_REST, MK4_STALK_GENTLE, MK4_STALK_DETENT, MK4_STALK
 
 
 class Mk4StalkGestures:
-  """One card step of GEAR_STALK frames in bus order -> "acc" (setCruise), "lat" (lkas: a detent with the brake down)
-  or None."""
+  """One card step of GEAR_STALK frames in bus order -> True on an engage."""
 
   def __init__(self) -> None:
     # unknown until seen: a lever already held at the first step is no fresh pull, and the brake may have been down
@@ -50,7 +45,7 @@ class Mk4StalkGestures:
     self.brake_prev = True   # the brake at the end of the last step
 
   def update(self, stalk: Iterable[float], *, brake: bool, brake_last: bool, cancel: bool,
-             gear_d: bool, moving: bool, counters_ok: bool) -> str | None:
+             gear_d: bool, moving: bool, counters_ok: bool) -> bool:
     """stalk: GEAR_STALK_POSITION per frame of the step, in bus order; brake: any pressed brake frame in it;
     brake_last: its last brake value; cancel: any UP or 0xA1 cancel in it; gear_d: every gear frame of this step and
     the last in D; moving: every front-wheel sample of the step and the last of the step before above 0.5 m/s;
@@ -79,9 +74,7 @@ class Mk4StalkGestures:
     self.brake_prev = brake_last
     if cancel or not gear_d or not moving or not counters_ok:
       self.pull_ok = detent_ok = False
-    if not detent_ok:
-      return None
-    return "lat" if braking else "acc"
+    return detent_ok and not braking
 
 
 def mk4_stalk_cancel(ap_cancel: bool, stalk_up: bool) -> bool:
