@@ -65,6 +65,15 @@ class TestMk4EndToEnd(unittest.TestCase):
   def _events(ret):
     return [(b.type, b.pressed) for b in ret.buttonEvents]
 
+  def test_blindspots(self):
+    # byte 10 of every kind of frame in 12.5 h of logs: a car on the left (0x10), on the right (0x04), and the warnings with the blinker on
+    for byte, left, right in ((0x00, False, False), (0x10, True, False), (0x04, False, True), (0x14, True, True),
+                              (0x32, True, False), (0x0E, False, True), (0x36, True, True), (0x1E, True, True)):
+      with self.subTest(byte=hex(byte)):
+        self.t += 10_000_000
+        ret = self.CI.update([(self.t, [(0x16F, bytes(10) + bytes([byte]) + bytes(53), 0)])])
+        self.assertEqual((ret.leftBlindspot, ret.rightBlindspot), (left, right))
+
   def test_light_stalk_up_is_a_cancel_next_to_a_distance_pulse(self):
     # the dash (3) differs from openpilot's distance (1), so this same step also appends a button press
     self.CI.distance_bars = 1
