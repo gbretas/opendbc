@@ -96,6 +96,7 @@ class CarController(CarControllerBase):
     self.hold_brake = 0.           # MK4: standstill hold, brake counts (0 while not holding)
     self.start_request_frames = 0  # MK4: frames openpilot has asked to pull away
     self.start_frames = 0          # MK4: frames left keeping the pull-away gas on
+    self.driver_ended = False        # MK4: brake or stalk UP since openpilot engaged
     self.cancel_stock_acc = False    # MK4: openpilot disengaged and the camera's ACC is still on
     self.enabled_prev = False        # MK4: falling-edge detect for the quiet-cancel grace
     self.long_active_prev = False    # MK4: falling-edge detect for ACC dropped with steering kept
@@ -350,7 +351,9 @@ class CarController(CarControllerBase):
     can_sends = []
     actuators = CC.actuators
     if self.is_mk4:
-      lat_active = self.lat_latch.update(CC.latActive, CS.out.steeringTorque, CS.out.steeringAngleDeg,
+      # the panda ends controls on the frame the driver brakes or taps UP; openpilot disengages a step or two later
+      self.driver_ended = CC.enabled and (self.driver_ended or CS.out.brakePressed or bool(CS.prev_cancel))
+      lat_active = self.lat_latch.update(CC.latActive and not self.driver_ended, CS.out.steeringTorque, CS.out.steeringAngleDeg,
                                          actuators.steeringAngleDeg, CS.out.vEgoRaw * CV.MS_TO_KPH, self.lane_change_dir(CC, CS))
 
       # The same pull engages the camera's ACC, but a light stalk UP ends only openpilot: end both, or the camera would drive on
@@ -425,8 +428,7 @@ class CarController(CarControllerBase):
 
     long_active = CC.longActive
     if self.is_mk4:
-      # The panda blocks gas and brake from the step the driver brakes, presses the gas or taps UP; longActive drops later
-      long_active = bool(long_active and not (CS.out.brakePressed or CS.out.gasPressed or CS.prev_cancel))
+      long_active = bool(long_active and not (self.driver_ended or CS.out.gasPressed))
       self.update_start(actuators, long_active, CS.out.vEgoRaw)
       self.update_hold(actuators, long_active, CS.out.vEgo)
 

@@ -137,7 +137,7 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
       for dat in out:
         request = dat[21] == 0x3F
         cmd = ((dat[17] << 6) | (dat[18] >> 2)) / 10 - 779.6
-        self.assertEqual(self.panda.safety_tx_hook(libsafety_py.make_CANPacket(0x12B, 0, dat)), allowed or not request)
+        self.assertTrue(self.panda.safety_tx_hook(libsafety_py.make_CANPacket(0x12B, 0, dat)), (allowed, request, cmd, angle))
         self.sent.append((request, cmd, angle))
         self.idle = 0 if request else self.idle + 1
         if self.idle >= 14 and not self.for_good:
@@ -213,6 +213,15 @@ class TestMk4EpsRearmEndToEnd(unittest.TestCase):
         self.step(5)
         self.step(100, lat=False)
         self.assertFalse(any(self.requests()))
+
+  def test_brake_and_stalk_up_end_the_request_in_the_same_step(self):
+    # step() has the panda, which ends controls on that frame, take every one of ours: the EPS misses none
+    for off in ({"brake": 1}, {"up": 1}):
+      with self.subTest(off=off):
+        self.setUp()
+        self.sent = []
+        self.step(4, **off)
+        self.assertEqual([False] * 2, self.requests())
 
   def test_disengage_during_a_release(self):
     self.refuse()
