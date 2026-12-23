@@ -86,6 +86,7 @@ class CarController(CarControllerBase):
 
     # cluster
     self.cancel_stock_acc = False   # openpilot disengaged and the camera's ACC is still on
+    self.camera_holds = False       # the camera's ACC holds the car at a standstill: its CRUISE_STATE_2 is mostly "available" then
     self.enabled_prev = False
     self.long_active_prev = False
     self.cancel_demote_frames = 0   # left showing "available" instead of the camera's "inactive"
@@ -313,7 +314,10 @@ class CarController(CarControllerBase):
       # The same pull engages the camera's ACC, but a light stalk UP ends only openpilot: end both, or the camera would drive on
       # by itself without openpilot longitudinal, and with it as soon as the comma is off.
       acc_state = 0 if CS.acc_stock_raw is None else (CS.acc_stock_raw[18] >> 3) & 0x7
-      self.cancel_stock_acc = acc_state in MK4_ACC_ON and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc)
+      if CS.acc_cmd_stock_raws:
+        self.camera_holds = CS.acc_cmd_stock_raws[-1][9] & 0x1F == gwmcan.REQ_HOLD
+      stock_acc_on = acc_state in MK4_ACC_ON or self.camera_holds
+      self.cancel_stock_acc = stock_acc_on and not CC.enabled and (self.enabled_prev or self.cancel_stock_acc)
 
       camera_deactivated = acc_state == 1
       camera_exit_flag = CS.acc_stock_raw is not None and bool(CS.acc_stock_raw[17] & 0x04)
