@@ -102,12 +102,9 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
-    brake_last = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
-    ret.brakePressed = brake_last
+    ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # as the panda: either message, any frame of the step
-      brake_last = brake_last or cp.vl["GAS_PEDAL"]["BRAKE_PRESSED"] != 0
-      ret.brakePressed = brake_last or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"]) or any(cp.vl_all["GAS_PEDAL"]["BRAKE_PRESSED"])
+      ret.brakePressed = ret.brakePressed or cp.vl["GAS_PEDAL"]["BRAKE_PRESSED"] != 0
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       drive_mode = int(cp.vl["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
@@ -160,6 +157,9 @@ class CarState(CarStateBase):
       # every frame of the step; a light UP shows only on GEAR_STALK
       stalk_up = bool(cp.vl["GEAR_STALK"]["STALK_UP"]) or any(cp.vl_all["GEAR_STALK"]["STALK_UP"])
       cancel = mk4_stalk_cancel(cancel or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"]), stalk_up)
+      # a brake released within the step: the panda ended controls on its press
+      brake_any = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"]) or any(cp.vl_all["GAS_PEDAL"]["BRAKE_PRESSED"])
+      cancel = cancel or (brake_any and not ret.brakePressed)
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # openpilot's own cruise (pcmCruise=False), engaged by the DOWN detent (mk4_stalk). DOWN is also the N->D shift, so it
@@ -172,7 +172,7 @@ class CarState(CarStateBase):
       front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
       stalk = cp.vl_all["GEAR_STALK"]
       engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
-                                          brake=ret.brakePressed, brake_last=brake_last,
+                                          brake=brake_any, brake_last=ret.brakePressed,
                                           cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
                                           counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_MK4_RX_COUNTER))
 

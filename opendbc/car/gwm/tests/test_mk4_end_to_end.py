@@ -127,11 +127,17 @@ class TestMk4EndToEnd(unittest.TestCase):
     events += self._events(self._update(*car, cancel))
     self.assertFalse((BT.setCruise, True) in events)
 
-  def test_a_brake_tap_drained_in_one_step_is_pressed(self):
-    # the panda disengaged on the press frame, so selfdrived must see the brake even when the step ends released
-    car = self._moving_in_d()
-    ret = self._update(*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}))
-    self.assertTrue(ret.brakePressed)
+  def test_a_brake_tap_drained_in_one_step_is_a_cancel(self):
+    # the panda disengaged on the press frame, so selfdrived must too; the brake itself is the step's last frame, as the panda's
+    for name, sig in (("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED")):
+      self._ci()
+      car = self._moving_in_d()
+      ret = self._update(*car, (name, 0, {sig: 1}), (name, 0, {sig: 0}))
+      self.assertFalse(ret.brakePressed)
+      self.assertTrue((BT.cancel, True) in self._events(ret))
+      ret = self._update(*car, (name, 0, {sig: 1}))
+      self.assertTrue(ret.brakePressed)
+      self.assertFalse((BT.cancel, True) in self._events(ret))
 
   def test_hands_off_warning_hidden_only_while_engaged(self):
     warning = bytes(19) + b"\x30" + bytes(44)
