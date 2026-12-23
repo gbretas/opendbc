@@ -48,8 +48,9 @@ class CarState(CarStateBase):
     self.hud_stock_values = {}
     self.eps_fault_frames = 0
 
-    self.is_activation_lever_pulled = False
+    # MK3 stalk
     self.prev_activation_lever_pulled = False
+    self.pull_ok = False  # no brake or cancel since the pull began
     self.main_on = False
     self.steer_pressed_latched = False
     self.lc_nudge_frames = 0
@@ -159,8 +160,6 @@ class CarState(CarStateBase):
       # every frame of the step; a light UP shows only on GEAR_STALK
       stalk_up = bool(cp.vl["GEAR_STALK"]["STALK_UP"]) or any(cp.vl_all["GEAR_STALK"]["STALK_UP"])
       cancel = mk4_stalk_cancel(cancel or any(cp.vl_all["STEER_AND_AP_STALK"]["AP_CANCEL_COMMAND"]), stalk_up)
-    elif cancel or ret.brakePressed:
-      self.main_on = False
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       # openpilot's own cruise (pcmCruise=False), engaged by the DOWN detent (mk4_stalk). DOWN is also the N->D shift, so it
@@ -206,11 +205,16 @@ class CarState(CarStateBase):
 
       ret.cruiseState.available = bool(drive_mode == 1) and not ret.accFaulted
     else:
-      # engages on the release of the stalk
-      self.is_activation_lever_pulled = bool(cp.vl["STEER_AND_AP_STALK"]["AP_ENABLE_COMMAND"])
-      if not self.is_activation_lever_pulled and self.prev_activation_lever_pulled and not self.main_on:
+      # engages on the release of the stalk, for a pull that the panda took
+      lever_pulled = bool(cp.vl["STEER_AND_AP_STALK"]["AP_ENABLE_COMMAND"])
+      if lever_pulled and not self.prev_activation_lever_pulled:
+        self.pull_ok = True
+      if cancel or ret.brakePressed:
+        self.pull_ok = self.main_on = False
+      elif not lever_pulled and self.pull_ok:
+        self.pull_ok = False
         self.main_on = True
-      self.prev_activation_lever_pulled = self.is_activation_lever_pulled
+      self.prev_activation_lever_pulled = lever_pulled
       ret.cruiseState.available = self.main_on
       ret.cruiseState.enabled = self.main_on
 

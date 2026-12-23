@@ -167,6 +167,28 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
       self._rx(self._pcm_status_msg(True))
       self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_openpilot_engages_only_with_the_panda(self):
+    # random stalk, brake and cancel frames into both
+    engaged = 0
+    for seed in range(40):
+      rng = random.Random(seed)
+      self._reset_safety_hooks()
+      CI = CarInterface(CarInterface.get_params(CAR.GWM_HAVAL_H6, gen_empty_fingerprint(), [], False, False, False))
+      stalk, brake = {}, 0
+      for step in range(300):
+        if rng.random() < 0.15:
+          stalk = rng.choice(({}, {}, {"AP_ENABLE_COMMAND": 1}, {"AP_ENABLE_COMMAND": 1}, {"AP_CANCEL_COMMAND": 1}))
+        if rng.random() < 0.05:
+          brake ^= 1
+        frames = [self.packer.make_can_msg(name, 0, values) for name, values in (("BRAKE2", {"PEDAL_BRAKE_PRESSED": brake}), ("STEER_AND_AP_STALK", stalk))]
+        for addr, dat, bus in frames:
+          self._rx(libsafety_py.make_CANPacket(addr, bus, bytes(dat)))
+        ret = CI.update([(step * 10_000_000, frames)])
+        engaged += ret.cruiseState.enabled
+        if ret.cruiseState.enabled:
+          self.assertTrue(self.safety.get_controls_allowed(), f"{seed=} {step=}")
+    self.assertGreater(engaged, 0)
+
   def test_brake_disarms_stock_cruise(self):
     # MK3: a stalk frame seen with the brake pressed drops the ACC main latch, so releasing the brake
     # does not leave cruise armed
