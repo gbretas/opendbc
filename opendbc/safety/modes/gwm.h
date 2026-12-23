@@ -125,8 +125,10 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_GAS, GWM_MAIN_BUS)) {
     safety.gas_pressed = msg->data[9] > 0U;
   }
+  // the MK4's GWM_BRAKE has no counter, so a frozen one goes unseen: this message has the brake too
   if (safety_setup.gwm_mk4 && msg_matches(msg, GWM_GAS_PEDAL, GWM_MAIN_BUS)) {
     safety.gas_pressed = msg->data[30] > 0U;
+    safety.gwm_gas_pedal_brake = GET_BIT(msg, 216U);
   }
 
   if (msg_matches(msg, GWM_SPEED, GWM_MAIN_BUS)) {
@@ -141,8 +143,9 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   }
 
   if (msg_matches(msg, GWM_BRAKE, GWM_MAIN_BUS)) {
-    safety.brake_pressed = GET_BIT(msg, 11U);
+    safety.gwm_brake = GET_BIT(msg, 11U);
   }
+  safety.brake_pressed = safety.gwm_brake || safety.gwm_gas_pedal_brake;
 
   // EPS torque, for the MK3's torque limits
   if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {

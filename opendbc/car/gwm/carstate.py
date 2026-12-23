@@ -101,10 +101,12 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0 or any(v > 0 for v in cp.vl_all["GAS_PEDAL"]["GAS_PEDAL_USER"])
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
-    ret.brakePressed = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
+    brake_last = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
+    ret.brakePressed = brake_last
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # any frame of the step, as the panda
-      ret.brakePressed = ret.brakePressed or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"])
+      # as the panda: either message, any frame of the step
+      brake_last = brake_last or cp.vl["GAS_PEDAL"]["BRAKE_PRESSED"] != 0
+      ret.brakePressed = brake_last or any(cp.vl_all["BRAKE2"]["PEDAL_BRAKE_PRESSED"]) or any(cp.vl_all["GAS_PEDAL"]["BRAKE_PRESSED"])
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
       drive_mode = int(cp.vl["DRIVE_GEAR"]["DRIVE_MODE_GEAR_REAL"])
@@ -171,7 +173,7 @@ class CarState(CarStateBase):
       front_min_kph = min([*speeds["FRONT_LEFT_WHEEL_SPEED"], *speeds["FRONT_RIGHT_WHEEL_SPEED"], front_kph, self.prev_front_kph])
       stalk = cp.vl_all["GEAR_STALK"]
       engage = self.stalk_gestures.update(stalk["GEAR_STALK_POSITION"],
-                                          brake=ret.brakePressed, brake_last=bool(cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"]),
+                                          brake=ret.brakePressed, brake_last=brake_last,
                                           cancel=cancel, gear_d=gear_d, moving=front_min_kph * CV.KPH_TO_MS > 0.5,
                                           counters_ok=all(cp.message_states[a].counter_fail == 0 for a in GWM_MK4_RX_COUNTER))
 

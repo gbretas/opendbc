@@ -23,6 +23,7 @@ BO_ 161 STEER_AND_AP_STALK: 8 XXX
 BO_ 181 GAS_PEDAL: 64 XXX
  SG_ CRC : 199|8@0+ (1,0) [0|255] "" XXX
  SG_ GAS_PEDAL_CMD : 207|8@0+ (0.393700787,0) [0|100] "%" XXX
+ SG_ BRAKE_PRESSED : 216|1@0+ (1,0) [0|1] "" XXX
  SG_ GAS_PEDAL_USER : 247|8@0+ (0.393700787,0) [0|100] "%" XXX
  SG_ COUNTER : 251|4@0+ (1,0) [0|14] "" XXX
 
@@ -154,6 +155,7 @@ CM_ SG_ 161 AP_CANCEL_COMMAND "the stalk's UP detent; a light UP only sets GEAR_
 CM_ SG_ 161 AP_ENABLE_COMMAND "the stalk's DOWN detent; what engages the car's own ACC";
 CM_ SG_ 181 CRC "xor 0xFB";
 CM_ SG_ 181 GAS_PEDAL_CMD "about 3.5% at idle, for the engine";
+CM_ SG_ 181 BRAKE_PRESSED "follows BRAKE2 PEDAL_BRAKE_PRESSED within 30 ms, both ways";
 CM_ SG_ 181 GAS_PEDAL_USER "the driver's foot, 0 when it is off the pedal";
 CM_ SG_ 199 CRC "xor 0x22";
 CM_ SG_ 199 GEAR_STALK_POSITION "each of the DOWN, UP and FURTHER bits comes with its complement 4 bits below";

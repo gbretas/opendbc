@@ -343,6 +343,8 @@ typedef struct {
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
 
+  bool gwm_brake;
+  bool gwm_gas_pedal_brake;
   bool gwm_gear_stalk_detent_prev;
   bool gwm_flex_lat_only;     // Flex: armed by a gentle DOWN, steering only
   bool gwm_flex_pull_gentle;  // Flex: the current pull went through the gentle DOWN

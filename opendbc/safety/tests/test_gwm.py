@@ -290,6 +290,23 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
           self._brake(pressed)
           self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_either_brake_message_is_the_brake(self):
+    # 0x120 has no counter on the MK4: frozen at released, 0xB5 still ends controls; and the other way around
+    messages = (("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED"))
+    for brakes in (messages, messages[::-1]):
+      with self.subTest(first=brakes[0]):
+        self._reset_safety_hooks()
+        self._rx(self._gear_stalk_msg(False))
+        self._rx(self._gear_stalk_msg(True))
+        self.assertTrue(self.safety.get_controls_allowed())
+        for pressed, (name, sig), brake in ((1, brakes[0], True), (0, brakes[1], True), (0, brakes[0], False)):
+          self._rx(self.packer.make_can_msg_safety(name, 0, {sig: pressed}))
+          self.assertFalse(self.safety.get_controls_allowed())
+          self.assertEqual(brake, self.safety.safety_a.state.brake_pressed)
+          self._rx(self._gear_stalk_msg(False))
+          self._rx(self._gear_stalk_msg(True))
+          self.assertEqual(not brake, self.safety.get_controls_allowed())
+
   def test_no_engage_with_the_brake_down(self):
     self._brake(True)
     self._rx(self._gear_stalk_msg(True))
@@ -819,7 +836,8 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
             position = rng.choice((STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER))
             self._send(model, "GEAR_STALK", {"GEAR_STALK_POSITION": position if rng.random() < 0.9 else rng.randrange(256)})
           elif kind == "brake":
-            self._send(model, "BRAKE2", {"PEDAL_BRAKE_PRESSED": int(rng.random() < 0.5)})
+            name, sig = rng.choice((("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED")))
+            self._send(model, name, {sig: int(rng.random() < 0.3)})
           elif kind == "cancel":
             self._send(model, "STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": int(rng.random() < 0.2)})
           elif kind == "short":
