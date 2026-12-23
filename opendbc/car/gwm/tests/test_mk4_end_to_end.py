@@ -360,11 +360,12 @@ class TestMk4EndToEnd(unittest.TestCase):
     self._no_engage((*car, ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 1}), ("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": 0}),
                      ("GEAR_STALK", 0, DETENT)))
 
-  def test_a_gas_press_drained_with_its_release_is_pressed(self):
-    # the panda latches the pedal on every pressed frame, so carstate reads every frame too
+  def test_the_last_gas_frame_decides(self):
+    # as in the panda, which gas does not disengage
     car = self._moving_in_d()
-    ret = self._update(*car, ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 20}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": 0}))
-    self.assertTrue(ret.gasPressed)
+    for first, last in ((20, 0), (0, 20)):
+      ret = self._update(*car, ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": first}), ("GAS_PEDAL", 0, {"GAS_PEDAL_USER": last}))
+      self.assertEqual(last > 0, ret.gasPressed)
 
   def test_stalk_up_is_not_lost_when_two_frames_arrive_in_one_step(self):
     ret = self._update(("GEAR_STALK", 0, UP), ("GEAR_STALK", 0, REST))

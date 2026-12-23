@@ -97,8 +97,8 @@ class CarState(CarStateBase):
     ret.standstill = abs(ret.vEgoRaw) < 1e-3
 
     if self.CP.carFingerprint == CAR.GWM_HAVAL_H6_MK4:
-      # any frame of the step, as the panda. Not GAS_PEDAL_CMD: it idles at ~3.5%
-      ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0 or any(v > 0 for v in cp.vl_all["GAS_PEDAL"]["GAS_PEDAL_USER"])
+      # not GAS_PEDAL_CMD: it idles at ~3.5%
+      ret.gasPressed = cp.vl["GAS_PEDAL"]["GAS_PEDAL_USER"] > 0
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
     brake_last = cp.vl["BRAKE2"]["PEDAL_BRAKE_PRESSED"] != 0
