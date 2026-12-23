@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from opendbc.car.gwm import gwmcan
 from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.gwmcan import CanBus
+from opendbc.car.gwm.interface import CarInterface
+from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 
 
 # a real camera 0x2AB (nGoline's drive 000000cd): standby, the camera's default set speed of 30 km/h in byte 22
@@ -30,6 +32,7 @@ class TestMk4AccCluster(unittest.TestCase):
   def setUp(self):
     self.cc = CarController.__new__(CarController)
     self.cc.is_mk4 = True
+    self.cc.CP = CarInterface.get_non_essential_params(CAR.GWM_HAVAL_H6_MK4)
     self.cc.enabled_prev = False
     self.cc.long_active_prev = False
     self.cc.cancel_demote_frames = 0
@@ -74,6 +77,13 @@ class TestMk4AccCluster(unittest.TestCase):
     out = self._step(True, False, gas=True, n=20)
     self.assertTrue(self.cc.acc_gas_override)
     self.assertEqual(out, _raw())
+
+  def test_flex_steering_only_with_gas_down_is_icc_off(self):
+    self.cc.CP.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.FLEX_ENGAGE.value
+    self._step(False, False, n=300)
+    out = self._step(True, False, gas=True, n=20)
+    self.assertFalse(self.cc.acc_gas_override)
+    self.assertEqual(out[21] & 0x07, 0)
 
   def test_gas_from_lat_only_does_not_show_icc(self):
     self._step(True, False, n=300)

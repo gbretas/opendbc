@@ -9,7 +9,7 @@ from opendbc.car.gwm import gwmcan
 from opendbc.car.gwm.carstate import MK4_LANE_CHANGE_MIN_SPEED
 from opendbc.car.gwm.mk4_lat_latch import MK4_LAT_ACTIVE_HAND_TORQUE, Mk4LatLatch
 from opendbc.car.gwm.mk4_rearm import Mk4EpsRearm
-from opendbc.car.gwm.values import CarControllerParams, CAR
+from opendbc.car.gwm.values import CarControllerParams, CAR, flex_engage
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
@@ -136,8 +136,8 @@ class CarController(CarControllerBase):
     # longActive drops while the driver is on the gas, but the ACC stays engaged: keep the ICC icon and the set speed
     if not CC.enabled or not gas_pressed:
       self.acc_gas_override = False
-    elif CC.longActive or self.long_active_prev or not self.enabled_prev:
-      # also when engaged with the pedal already down
+    elif CC.longActive or self.long_active_prev or not (self.enabled_prev or flex_engage(self.CP)):
+      # also when engaged with the pedal already down, which with Flex may be steering only
       self.acc_gas_override = True
     self.enabled_prev = CC.enabled
     self.long_active_prev = CC.longActive
@@ -391,7 +391,7 @@ class CarController(CarControllerBase):
     if self.is_mk4 and self.CP.openpilotLongitudinalControl:
       can_sends += [gwmcan.create_acc_cluster_mk4(self.CAN, stock_raw, CC.longActive or self.acc_gas_override, self.cancel_demote_frames > 0,
                                                   self.exit_chime_frames > 0, self.set_speed_kph(CC)) for stock_raw in CS.acc_stock_raws]
-      if CS.acc_stock_raw is not None and self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed):
+      if CS.acc_stock_raw is not None and self.speed_sync_click(CC, CS.acc_stock_raw, CS.out.gasPressed) and long_active:
         can_sends.append(gwmcan.create_speed_up_click_mk4(self.CAN))
 
     new_actuators = actuators.as_builder()
