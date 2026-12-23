@@ -7,8 +7,7 @@ from opendbc.can.packer import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.gwm.carcontroller import CarController
 from opendbc.car.gwm.interface import CarInterface, MK4_EPS_FAULT_FRAMES
-from opendbc.car.gwm.mk4_rearm import (MAX_ATTEMPTS, QUIET_FRAMES, RECOVERED_FRAMES, RELEASE_FRAMES, STUCK_FRAMES,
-                                       STUCK_ON_PLAN_FRAMES, Mk4EpsRearm)
+from opendbc.car.gwm.mk4_rearm import MAX_ATTEMPTS, QUIET_FRAMES, RECOVERED_FRAMES, RELEASE_FRAMES, STUCK_FRAMES, Mk4EpsRearm
 from opendbc.car.gwm.values import CAR, CarControllerParams
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -23,8 +22,8 @@ class TestMk4EpsRearm(unittest.TestCase):
     self.R = Mk4EpsRearm()
     self.run_frames(QUIET_FRAMES)
 
-  def run_frames(self, n, engaged=True, lat=True, obeying=True, off_plan=True, driver=False):
-    return [self.R.update(engaged, lat, obeying, off_plan, driver) for _ in range(n)]
+  def run_frames(self, n, engaged=True, lat=True, obeying=True, driver=False):
+    return [self.R.update(engaged, lat, obeying, driver) for _ in range(n)]
 
   def test_obeying_never_releases(self):
     self.assertTrue(all(self.run_frames(1000)))
@@ -34,10 +33,6 @@ class TestMk4EpsRearm(unittest.TestCase):
     out = self.run_frames(RELEASE_FRAMES + 1, obeying=False)
     self.assertEqual(out, [False] * RELEASE_FRAMES + [True])
     self.assertTrue(all(self.run_frames(1000)))
-
-  def test_on_the_plan_waits_longer(self):
-    self.assertTrue(all(self.run_frames(STUCK_ON_PLAN_FRAMES - 1, obeying=False, off_plan=False)))
-    self.assertFalse(self.run_frames(1, obeying=False, off_plan=False)[0])
 
   def test_gives_up_after_max_attempts(self):
     out = self.run_frames((STUCK_FRAMES + RELEASE_FRAMES) * (MAX_ATTEMPTS + 5), obeying=False)

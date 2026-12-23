@@ -10,8 +10,8 @@ from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 SteerControlType = structs.CarParams.SteerControlType
 
 ButtonType = structs.CarState.ButtonEvent.Type
-# MK4 EPS fault: A_RX_STEER_REQUESTED leaves 1 on a driver override, and for ~1 s at highway speed with the EPS still on the
-# command. It is a fault only hands off, off the desired angle and for longer than that. Not the applied angle: the
+# MK4 EPS fault: A_RX_STEER_REQUESTED leaves 1 on a driver override, and when the EPS lets go, which the carcontroller's re-arm
+# solves in under 1 s. It is a fault only hands off, off the desired angle and for longer than that. Not the applied angle: the
 # carcontroller keeps it at the wheel while A_RX_STEER_REQUESTED is not 1.
 MK4_GRAB_TORQUE = 80
 MK4_GRAB_HOLD_FRAMES = 150  # hands on for 1.5 s after the last grab

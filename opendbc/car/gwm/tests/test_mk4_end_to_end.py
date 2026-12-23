@@ -593,9 +593,9 @@ class TestMk4EndToEnd(unittest.TestCase):
     self.assertFalse(any(self._eps_not_obeying(3, 10.0, enabled=False)[1][1:]))
 
   def test_eps_not_obeying_on_the_plan_is_not_a_fault(self):
-    # the spurious highway A_RX=2: the wheel stays on the plan
+    # the re-arm still has attempts left; once it is out of them, test_mk4_rearm.py
     self._engage()
-    self.assertFalse(any(self._eps_not_obeying(MK4_EPS_FAULT_FRAMES * 3, 0.5)[1]))
+    self.assertFalse(any(self._eps_not_obeying(MK4_EPS_FAULT_FRAMES + 50, 0.5)[1]))
 
   def test_wheel_left_idle_while_the_driver_turns_is_not_a_fault(self):
     # the driver took a corner (one firm grab) and lets it unwind with light hands at 200 deg: the carcontroller leaves the

@@ -216,10 +216,9 @@ class CarController(CarControllerBase):
 
   def rearm_eps(self, CC, CS, lat_active: bool) -> bool:
     """lat_active, or False while the re-arm holds the request off."""
-    off_plan = abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) > CarControllerParams.MK4_ANGLE_ERROR_MAX_NOT_OBEYING
     # CC.latActive is a few frames late on the brake and on a stalk UP
     driver_active = abs(CS.out.steeringTorque) > MK4_LAT_ACTIVE_HAND_TORQUE or CS.out.brakePressed or bool(CS.prev_cancel)
-    return self.eps_rearm.update(CC.latActive, lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1, off_plan, driver_active)
+    return self.eps_rearm.update(CC.latActive, lat_active, int(CS.eps_stock_values["A_RX_STEER_REQUESTED"]) == 1, driver_active)
 
   def update_steer_cfg(self, lat_active: bool, eps_obeying: bool) -> None:
     """Ramp of the authority byte, as the camera does: MK4_STEER_CFG_ZERO until the EPS obeys, then up to MK4_STEER_CFG_FULL. Once

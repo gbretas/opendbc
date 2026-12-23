@@ -1,7 +1,7 @@
 """MK4 EPS re-arm: drops the angle request for a moment when the EPS has stopped following it.
 
-Once A_RX_STEER_REQUESTED leaves 1 under a standing request, the EPS does not come back to it: in 254 min of logged
-steering it did so 88 times, for up to 49 s, and never recovered by itself. After 0.3 s without the request it followed the
+Once A_RX_STEER_REQUESTED leaves 1 under a standing request, the EPS does not come back to it, nor does it hold the plan: in
+254 min of logged steering it did so 88 times, for up to 49 s, and never recovered by itself. After 0.3 s without the request it followed the
 next one within 40 ms, all 62 times the driver's hands were off.
 
 It runs after the hand-off latch (mk4_lat_latch.py) and can only clear the request the latch lets through, never set it. It
@@ -9,12 +9,11 @@ does nothing while the driver acts (hand on the wheel, brake, stalk UP).
 """
 
 # 100 Hz frames
-STUCK_FRAMES = 40           # refused this long with the wheel off the plan (a new request takes up to 0.3 s to be followed)
-STUCK_ON_PLAN_FRAMES = 150  # wheel on the plan: the EPS can report 2 for ~1 s and still steer (interface.py)
-RELEASE_FRAMES = 30         # request off
-QUIET_FRAMES = 30           # no driver action for this long, to drop the request and to bring it back
+STUCK_FRAMES = 40       # refused for this long (a new request is followed within 0.1 s)
+RELEASE_FRAMES = 30     # request off
+QUIET_FRAMES = 30       # no driver action for this long, to drop the request and to bring it back
 MAX_ATTEMPTS = 3
-RECOVERED_FRAMES = 100      # followed for this long: the attempts count from zero again
+RECOVERED_FRAMES = 100  # followed for this long: the attempts count from zero again
 
 
 class Mk4EpsRearm:
@@ -26,7 +25,7 @@ class Mk4EpsRearm:
     self.attempts = 0
     self.gave_up = False  # out of attempts and still refused: the request stays on, the driver has to take over
 
-  def update(self, engaged: bool, lat_request: bool, eps_obeying: bool, off_plan: bool, driver_active: bool) -> bool:
+  def update(self, engaged: bool, lat_request: bool, eps_obeying: bool, driver_active: bool) -> bool:
     """True when the carcontroller should send the angle request this frame. engaged is CC.latActive, lat_request what the
     latch makes of it."""
     self.quiet_frames = 0 if driver_active else min(self.quiet_frames + 1, QUIET_FRAMES)
@@ -51,7 +50,7 @@ class Mk4EpsRearm:
     if self.followed_frames >= RECOVERED_FRAMES:
       self.attempts = 0
 
-    if self.stuck_frames >= (STUCK_FRAMES if off_plan else STUCK_ON_PLAN_FRAMES):
+    if self.stuck_frames >= STUCK_FRAMES:
       if self.attempts >= MAX_ATTEMPTS:
         self.gave_up = True
       elif driver_quiet:
