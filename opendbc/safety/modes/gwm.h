@@ -196,30 +196,24 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     // any other byte is neither a detent nor a release
     uint8_t position = msg->data[1];
     if (gwm_gear_stalk_code(position)) {
-      bool stalk_detent = position == GWM_GEAR_STALK_DETENT;
-      if (stalk_detent && safety.gwm_gear_stalk_released && !safety.brake_pressed) {
+      uint8_t last = safety.gwm_gear_stalk_last;
+      if ((position == GWM_GEAR_STALK_DETENT) && (last != GWM_GEAR_STALK_DETENT) && !safety.brake_pressed) {
         enter_controls();
         safety.gwm_flex_lat_only = false;
       }
-      safety.gwm_gear_stalk_released = !stalk_detent;
-
-      if (safety_setup.gwm_flex_engage) {
-        if (stalk_detent) {
-          safety.gwm_flex_pull_detent = true;
-        } else if (position == GWM_GEAR_STALK_GENTLE) {
-          safety.gwm_flex_pull_gentle = true;
-        } else {
-          // only a release to rest: an UP (any UP code) ended controls above and arms nothing
-          bool gentle_pull = safety.gwm_flex_pull_gentle && !safety.gwm_flex_pull_detent;
-          if ((position == GWM_GEAR_STALK_REST) && gentle_pull && !safety.brake_pressed) {
-            enter_controls();
-            safety.gwm_flex_lat_only = true;
-          }
-          safety.gwm_flex_pull_gentle = false;
-          safety.gwm_flex_pull_detent = false;
-        }
+      // only a release to rest: an UP ended controls above and arms nothing
+      if (safety_setup.gwm_flex_engage && safety.gwm_gentle_pull && (position == GWM_GEAR_STALK_REST)) {
+        enter_controls();
+        safety.gwm_flex_lat_only = true;
       }
+      bool pull_start = (last != GWM_GEAR_STALK_GENTLE) && (last != GWM_GEAR_STALK_DETENT);
+      safety.gwm_gentle_pull = (position == GWM_GEAR_STALK_GENTLE) && (pull_start || safety.gwm_gentle_pull);
+      safety.gwm_gear_stalk_last = position;
     }
+  }
+  // letting the lever go after the brake is no new gesture
+  if (safety.brake_pressed) {
+    safety.gwm_gentle_pull = false;
   }
 }
 
@@ -391,6 +385,7 @@ static safety_config gwm_init(uint16_t param) {
   safety_setup.gwm_longitudinal = false;
   safety_setup.gwm_mk4 = GET_FLAG(param, FLAG_GWM_MK4);
   safety_setup.gwm_flex_engage = safety_setup.gwm_mk4 && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
+  safety.gwm_gear_stalk_last = GWM_GEAR_STALK_DETENT;  // a lever already held is not a new pull
 #ifdef ALLOW_DEBUG
   const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
   safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);

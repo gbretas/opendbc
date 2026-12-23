@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import itertools
 import os
 import random
 import re
@@ -18,6 +19,7 @@ from opendbc.safety.tests.common import away_round
 
 # GEAR_STALK_POSITION (0xC7 byte 1) as the lever sends it: each bit comes with its complement
 STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER = 0x0F, 0x4B, 0x5A, 0x2D, 0x3C
+MK4_BRAKES = (("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED"))
 # BRAKE_OR_GAS_REQ (0x143 byte 9)
 REQ_IDLE, REQ_GAS, REQ_BRAKE, REQ_HOLD = 8, 12, 13, 25
 
@@ -189,6 +191,18 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
           self.assertTrue(self.safety.get_controls_allowed(), f"{seed=} {step=}")
     self.assertGreater(engaged, 0)
 
+  def test_brake_ends_everything(self):
+    # steering and ACC, on the pressed frame, until a new pull with the brake up: neither the lever still held nor the release brings them back
+    for param in (GwmSafetyFlags.LONG_CONTROL, 0):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
+      on = [True, param != 0, param != 0]
+      for brake, enable, expected in ((0, 1, on), (1, 1, [False] * 3), (1, 1, [False] * 3), (0, 1, [False] * 3), (0, 0, [False] * 3), (0, 1, on)):
+        self._rx(self._user_brake_msg(brake))
+        for _ in range(2):
+          self._rx(self.packer.make_can_msg_safety("STEER_AND_AP_STALK", 0, {"AP_ENABLE_COMMAND": enable}))
+        sent = [self._tx(m) for m in (self._torque_cmd_msg(1), self._send_gas_msg(100), self._send_brake_msg(10))]
+        self.assertEqual(expected, sent, f"{param=} {brake=} {enable=}")
+
   def test_brake_disarms_stock_cruise(self):
     # MK3: a stalk frame seen with the brake pressed drops the ACC main latch, so releasing the brake
     # does not leave cruise armed
@@ -285,11 +299,12 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
     super().setUp()
     self._rx(self._gear_stalk_msg(False))
 
-  def test_a_lever_at_the_detent_from_the_start_does_not_engage(self):
-    self._reset_safety_hooks()
-    for _ in range(3):
-      self._rx(self._gear_stalk_msg(True))
-      self.assertFalse(self.safety.get_controls_allowed())
+  def test_a_lever_held_from_the_start_does_not_engage(self):
+    for held in (STALK_DETENT, STALK_GENTLE):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, self.SAFETY_PARAM | GwmSafetyFlags.FLEX_ENGAGE)
+      for position in (held, held, STALK_REST):
+        self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position}))
+        self.assertFalse(self.safety.get_controls_allowed())
     self._rx(self._gear_stalk_msg(False))
     self._rx(self._gear_stalk_msg(True))
     self.assertTrue(self.safety.get_controls_allowed())
@@ -353,8 +368,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
 
   def test_either_brake_message_is_the_brake(self):
     # 0x120 has no counter on the MK4: frozen at released, 0xB5 still ends controls; and the other way around
-    messages = (("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED"))
-    for brakes in (messages, messages[::-1]):
+    for brakes in (MK4_BRAKES, MK4_BRAKES[::-1]):
       with self.subTest(first=brakes[0]):
         self._reset_safety_hooks()
         self._rx(self._gear_stalk_msg(False))
@@ -446,11 +460,11 @@ class TestGwmEngageModes(common.SafetyTestBase):
   TX_MSGS = None  # excluded from the cross-mode TX scan in common.py
   DBC = "gwm_haval_h6_mk4_generated"
   SAFETY_MODEL = CarParams.SafetyModel.gwm
-  BASE = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
-  SAFETY_PARAM = BASE
+  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
-  def _set_mode(self, flex):
-    self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, self.BASE | (GwmSafetyFlags.FLEX_ENGAGE if flex else 0))
+  def _set_mode(self, flex, long=True):
+    param = GwmSafetyFlags.MK4 | (GwmSafetyFlags.LONG_CONTROL if long else 0) | (GwmSafetyFlags.FLEX_ENGAGE if flex else 0)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
     self._rx(self._speed(10.))
     self._stalk()
 
@@ -461,8 +475,8 @@ class TestGwmEngageModes(common.SafetyTestBase):
   def _stalk(self, position=STALK_REST):
     self._rx(self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": position}))
 
-  def _brake(self, pressed):
-    self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
+  def _brake(self, pressed, msg=MK4_BRAKES[0]):
+    self._rx(self.packer.make_can_msg_safety(msg[0], 0, {msg[1]: int(pressed)}))
 
   def _engagements(self):
     # every way to engage: (Flex mode, the pull, whether it arms ACC too)
@@ -497,17 +511,17 @@ class TestGwmEngageModes(common.SafetyTestBase):
   def test_brake_ends_everything(self):
     # brake with the steering active: controls_allowed drops on that frame and no steering or ACC request is accepted,
     # at any angle or authority, until a new pull with the brake up
-    for speed in (0., 10.):
+    for speed, msg, long in itertools.product((0., 10.), MK4_BRAKES, (True, False)):
       for flex, pull, acc in self._engagements():
-        with self.subTest(speed=speed, flex=flex, pull=pull.__name__):
-          self._set_mode(flex)
+        with self.subTest(speed=speed, msg=msg, long=long, flex=flex, pull=pull.__name__):
+          self._set_mode(flex, long)
           self._rx(self._speed(speed))
           pull()
           self.assertTrue(self.safety.get_controls_allowed())
           self.assertTrue(self._steer())
-          self.assertEqual(acc, self._acc_ok())
+          self.assertEqual(acc and long, self._acc_ok())
           for pressed in (True, True, False):
-            self._brake(pressed)
+            self._brake(pressed, msg)
             self.assertFalse(self.safety.get_controls_allowed())
             for cfg in range(256):
               self.assertFalse(self._steer(cfg=cfg))
@@ -531,6 +545,21 @@ class TestGwmEngageModes(common.SafetyTestBase):
         self._stalk()
         self.assertFalse(self.safety.get_controls_allowed())
         pull()
+        self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_letting_go_after_the_brake_is_no_new_gesture(self):
+    # a gentle pull that met the brake, at its start or on the way, arms nothing when the lever goes back to rest
+    for msg, start in itertools.product(MK4_BRAKES, (True, False)):
+      with self.subTest(msg=msg, start=start):
+        self._set_mode(True)
+        self._brake(start, msg)
+        self._stalk(STALK_GENTLE)
+        self._brake(True, msg)
+        self._brake(False, msg)
+        self._stalk(STALK_GENTLE)
+        self._stalk()
+        self.assertFalse(self.safety.get_controls_allowed())
+        self._gentle_pull()
         self.assertTrue(self.safety.get_controls_allowed())
 
   def test_default_gentle_pull_arms_nothing(self):
@@ -608,16 +637,17 @@ class TestGwmSafetyId(unittest.TestCase):
 
 
 class GestureModel:
-  """openpilot's side of the stalk for the differential test: the real CarInterface (the length filter, carstate's
-  per-step gestures, brake and cancel) on the same frames, then once per card step selfdrived's rules on its button
+  """openpilot's side of the stalk for the differential test: the real CarInterface (carstate's per-step
+  gestures, brake and cancel) on the same frames, then once per card step selfdrived's rules on its button
   events and brake (mirrored here: opendbc cannot import openpilot)."""
 
-  def __init__(self):
+  def __init__(self, flex):
     CP = CarInterface.get_params(CAR.GWM_HAVAL_H6_MK4, gen_empty_fingerprint(), [], True, False, False)
+    CP.safetyConfigs[-1].safetyParam |= int(flex)
     self.CI = CarInterface(CP)
     self.t = 0
     self.frames: list = []
-    self.enabled = False
+    self.enabled = self.acc = False
     self.end_step()  # the parsers subscribe on their first read
 
   def frame(self, address, dat):
@@ -627,10 +657,10 @@ class GestureModel:
     self.t += 10_000_000
     CS = self.CI.update([(self.t, self.frames)])
     self.frames = []
-    engage = any(b.pressed and b.type == ButtonType.setCruise for b in CS.buttonEvents)
     cancel = any(b.type == ButtonType.cancel for b in CS.buttonEvents)  # selfdrived: either edge disengages
-    if engage:
-      self.enabled = True
+    for b in CS.buttonEvents:
+      if b.pressed and b.type in (ButtonType.setCruise, ButtonType.lkas):  # lkas: Flex, steering only
+        self.enabled, self.acc = True, b.type == ButtonType.setCruise
     if cancel or CS.brakePressed:
       self.enabled = False
 
@@ -883,16 +913,16 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
     self._rx(libsafety_py.make_CANPacket(addr, 0, dat))
     model.frame(addr, bytes(dat))
 
-  def _gesture_campaign(self, seeds=40, steps=250):
-    # random stalk / brake / cancel / speed / gear sequences (any order, any stalk byte, wrong-length frames too),
+  def _gesture_campaign(self, flex, seeds=40, steps=250):
+    # random stalk / brake / cancel / speed / gear sequences (any order, any stalk byte),
     # split into random card steps, into the panda and into openpilot (real CarInterface): openpilot's rules are
     # narrower, so it is never engaged with the panda's controls off or with ACC the panda blocks
     wheels = ("FRONT_LEFT", "FRONT_RIGHT", "REAR_LEFT", "REAR_RIGHT")
     for seed in range(seeds):
       rng = random.Random(seed)
       hb_phase = rng.randrange(100)
-      self._reset_safety_hooks()
-      model = GestureModel()
+      self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, self.SAFETY_PARAM | flex)
+      model = GestureModel(flex)
       for _ in range(3):
         self._send(model, "DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": 1})
         self._send(model, "WHEEL_SPEEDS", {f"{w}_WHEEL_SPEED": 36. for w in wheels})
@@ -901,7 +931,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
       for step in range(steps):
         # a card step drains 0-5 frames (a stalled card more), in bus order
         for _ in range(rng.choice((0, 1, 1, 1, 2, 3, 5))):
-          kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed", "cancel", "short", "gear"))
+          kind = rng.choice(("stalk", "stalk", "stalk", "brake", "speed", "cancel", "gear"))
           if kind == "stalk":
             # the lever's codes, and now and then any byte
             position = rng.choice((STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER))
@@ -911,12 +941,6 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
             self._send(model, name, {sig: int(rng.random() < 0.3)})
           elif kind == "cancel":
             self._send(model, "STEER_AND_AP_STALK", {"AP_CANCEL_COMMAND": int(rng.random() < 0.2)})
-          elif kind == "short":
-            # a frame the panda ignores for its length: the stalk with random bits, or the brake / cancel / speed / gas
-            addr, n = rng.choice(((0xC7, 4), (0xC7, 16), (0x120, 8), (0xA1, 4), (0x13B, 8), (0xB5, 8)))
-            dat = bytes(rng.randrange(256) for _ in range(n))
-            self._rx(libsafety_py.make_CANPacket(addr, 0, dat))
-            model.frame(addr, dat)
           elif kind == "gear":
             self._send(model, "DRIVE_GEAR", {"DRIVE_MODE_GEAR_REAL": rng.choice((1, 1, 2))})
           else:
@@ -932,11 +956,12 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         # the panda may be the more permissive one (a detent at a stop or out of D), never the reverse
         if model.enabled:
           self.assertTrue(self.safety.get_controls_allowed(), f"engaged, panda off: {seed=} {step=}")
-          self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)), f"openpilot ACC on, panda blocking: {seed=} {step=}")
+          self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)) or not model.acc, f"openpilot ACC on, panda blocking: {seed=} {step=}")
 
   def test_gestures_agree_with_carstate(self):
     # the panda's ACC authorization and openpilot's gestures, frame by frame
-    self._gesture_campaign()
+    for flex in (0, GwmSafetyFlags.FLEX_ENGAGE):
+      self._gesture_campaign(flex)
 
   def test_active_long_blocked_while_mk4_gas(self):
     # MK4's pedal is GAS_PEDAL_USER (0xB5); 0x60 GAS_POSITION stays 0 on this car

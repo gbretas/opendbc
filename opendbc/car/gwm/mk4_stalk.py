@@ -23,7 +23,7 @@ class Mk4StalkGestures:
     self.down_prev = True
     self.detent_prev = False
     self.pull_ok = False  # every step of the held pull was eligible
-    self.pull_detent = False  # it reached the detent
+    self.pull_detent = False  # it reached the detent, or met the brake: letting go is not a gesture
     self.brake_prev = True
     self.held_frames = 0
 
@@ -55,6 +55,7 @@ class Mk4StalkGestures:
       self.pull_ok = gentle = engage = False
     gentle &= not braking
     engage &= not braking
+    self.pull_detent |= braking
 
     if engage:
       self.held_frames = 1
