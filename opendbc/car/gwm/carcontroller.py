@@ -469,7 +469,7 @@ class CarController(CarControllerBase):
     elif self.frame % 5 == 0:
       can_sends.append(gwmcan.create_hud_command(self.packer, self.CAN, CS.hud_stock_values, self.hud_steer_required(CC, CS)))
 
-    # MK4 OP_CRUISE: the camera's ACC (0x2AB, 10 Hz) onto main, which the panda blocks (relay slot): with openpilot's set
+    # MK4: the camera's ACC (0x2AB, 10 Hz) onto main, which the panda blocks (relay slot): with openpilot's set
     # speed while ACC is engaged, masked otherwise (create_acc_cluster_mk4). The camera's own set speed is clicked up to
     # openpilot's (speed_sync_click), so that most frames go out untouched.
     if self.is_mk4 and self.CP.openpilotLongitudinalControl:

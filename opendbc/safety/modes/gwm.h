@@ -27,9 +27,8 @@
 #define GWM_MAIN_BUS    0U
 #define GWM_CAMERA_BUS  2U
 
-// The MK4 differs from the MK3 in two flags:
-//   gwm_op_cruise      controls start on the DOWN detent of the gear stalk, not on 0xA1
-//   gwm_angle_control  STEER_CMD carries an angle, not a torque
+// The MK4 (gwm_mk4) differs from the MK3 in two ways: controls start on the DOWN detent of the gear stalk, not on 0xA1, and
+// STEER_CMD carries an angle, not a torque.
 // gwm_flex_engage adds a second gesture: a gentle DOWN released before the detent starts controls for steering only
 // (gwm_flex_lat_only). In every mode the brake, any UP and a 0xA1 cancel end all of it, until a new gesture with the brake up.
 
@@ -100,10 +99,10 @@ static bool gwm_gear_stalk_code(uint8_t position) {
 
 static void gwm_rx_hook(const CANPacket_t *msg) {
   // the MK4 leaves the MK3's gas signal at 0
-  if (!safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GAS, GWM_MAIN_BUS)) {
+  if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_GAS, GWM_MAIN_BUS)) {
     safety.gas_pressed = msg->data[9] > 0U;
   }
-  if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GAS_PEDAL, GWM_MAIN_BUS)) {
+  if (safety_setup.gwm_mk4 && msg_matches(msg, GWM_GAS_PEDAL, GWM_MAIN_BUS)) {
     safety.gas_pressed = msg->data[30] > 0U;
   }
 
@@ -123,7 +122,7 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   }
 
   // EPS torque, for the MK3's torque limits
-  if (!safety_setup.gwm_angle_control && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
+  if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
     int torque_meas_new = to_signed((((uint32_t)msg->data[13] & 0x7U) << 8) | msg->data[14], 11) + 548;
     update_sample(&safety.torque_meas, torque_meas_new);
 
@@ -134,7 +133,8 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
 
   // state machine to enter and exit controls for button enabling
   if (msg_matches(msg, GWM_ADAS_ACTIVATION, GWM_MAIN_BUS)) {
-    if (safety_setup.gwm_angle_control) {
+    bool cancel_button = GET_BIT(msg, 46U);
+    if (safety_setup.gwm_mk4) {
       // magnitude and direction, 0.1 deg
       uint32_t angle_raw = (((uint32_t)msg->data[1] & 0x3FU) << 7) | ((uint32_t)msg->data[2] >> 1);
       int angle_meas_new = (int)angle_raw;
@@ -142,11 +142,8 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
         angle_meas_new = -angle_meas_new;
       }
       update_sample(&safety.angle_meas, angle_meas_new);
-    }
 
-    bool cancel_button = GET_BIT(msg, 46U);
-    if (safety_setup.gwm_op_cruise) {
-      // MK4 engages on the gear stalk below; the UP detent's cancel ends everything
+      // engages on the gear stalk below; the UP detent's cancel ends everything
       if (cancel_button) {
         exit_controls();
       }
@@ -164,8 +161,8 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // MK4 op-cruise: the gear stalk starts controls, only with the brake up, and any UP ends them
-  if (safety_setup.gwm_op_cruise && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
+  // MK4: the gear stalk starts controls, only with the brake up, and any UP ends them
+  if (safety_setup.gwm_mk4 && msg_matches(msg, GWM_GEAR_STALK, GWM_MAIN_BUS)) {
     // a light UP does not set the 0xA1 cancel
     bool stalk_up = GET_BIT(msg, 13U);
     if (stalk_up) {
@@ -241,7 +238,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   bool violation = false;
 
   if (msg_matches(msg, GWM_STEER_CMD, GWM_MAIN_BUS)) {
-    if (safety_setup.gwm_angle_control) {
+    if (safety_setup.gwm_mk4) {
       // 0.1 deg, 0 is straight ahead
       uint32_t desired_angle_raw = (((uint32_t)msg->data[17] << 6) | ((uint32_t)msg->data[18] >> 2)) & 0x3FFFU;
       int desired_angle = from_offset(desired_angle_raw, 7796);
@@ -264,9 +261,9 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
   }
 
   if (msg_matches(msg, GWM_LONG_CONTROL, GWM_MAIN_BUS)) {
-    const LongitudinalLimits limits = safety_setup.gwm_op_cruise ? GWM_MK4_LONG_LIMITS : GWM_LONG_LIMITS;
+    const LongitudinalLimits limits = safety_setup.gwm_mk4 ? GWM_MK4_LONG_LIMITS : GWM_LONG_LIMITS;
     // counts below the released brake, what the camera sends whenever it does not brake: byte 181 on the MK3, 140 on the MK4
-    int brake = (safety_setup.gwm_op_cruise ? 140 : 181) - (int)msg->data[13];
+    int brake = (safety_setup.gwm_mk4 ? 140 : 181) - (int)msg->data[13];
     int gas = from_offset((((uint32_t)msg->data[27] & 0x1FU) << 8) | msg->data[28], 192);
     violation = longitudinal_brake_checks(brake, limits) || longitudinal_gas_checks(gas, limits) || (brake < 0);
 
@@ -276,7 +273,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       violation |= gas != limits.inactive_gas;
     }
     // the MK4 holds a stop with 25, a brake request too
-    bool brake_request = (request == 13U) || (safety_setup.gwm_op_cruise && (request == 25U));
+    bool brake_request = (request == 13U) || (safety_setup.gwm_mk4 && (request == 25U));
     if (!brake_request || safety.gwm_flex_lat_only) {
       violation |= brake != 0;
     }
@@ -334,7 +331,7 @@ static safety_config gwm_init(uint16_t param) {
 
   // MK4: GWM_BRAKE's CRC constant changes from frame to frame, GWM_GEAR_STALK's CRC is unknown, and no counter but the common
   // ones has been verified. An array of its own, as the MK3 has neither GWM_GEAR_STALK nor GWM_GAS_PEDAL.
-  static const RxCheck gwm_op_cruise_rx_checks[] = {
+  static const RxCheck gwm_mk4_rx_checks[] = {
     GWM_COMMON_RX_CHECKS
     {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 50U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
@@ -344,13 +341,11 @@ static safety_config gwm_init(uint16_t param) {
   };
 
   // these describe the car, so release builds read them too
-  const uint16_t FLAG_GWM_OP_CRUISE = 2U;
-  const uint16_t FLAG_GWM_ANGLE_CONTROL = 4U;
-  const uint16_t FLAG_GWM_FLEX_ENGAGE = 8U;
+  const uint16_t FLAG_GWM_MK4 = 2U;
+  const uint16_t FLAG_GWM_FLEX_ENGAGE = 4U;
   safety_setup.gwm_longitudinal = false;
-  safety_setup.gwm_op_cruise = GET_FLAG(param, FLAG_GWM_OP_CRUISE);
-  safety_setup.gwm_angle_control = GET_FLAG(param, FLAG_GWM_ANGLE_CONTROL);
-  safety_setup.gwm_flex_engage = safety_setup.gwm_op_cruise && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
+  safety_setup.gwm_mk4 = GET_FLAG(param, FLAG_GWM_MK4);
+  safety_setup.gwm_flex_engage = safety_setup.gwm_mk4 && GET_FLAG(param, FLAG_GWM_FLEX_ENGAGE);
 #ifdef ALLOW_DEBUG
   const uint16_t FLAG_GWM_LONG_CONTROL = 1U;
   safety_setup.gwm_longitudinal = GET_FLAG(param, FLAG_GWM_LONG_CONTROL);
@@ -361,8 +356,8 @@ static safety_config gwm_init(uint16_t param) {
   // cppcheck-suppress knownConditionTrueFalse
   safety_config ret = safety_setup.gwm_longitudinal ? BUILD_SAFETY_CFG(gwm_rx_checks, GWM_LONG_TX_MSGS) : \
                                                       BUILD_SAFETY_CFG(gwm_rx_checks, GWM_TX_MSGS);
-  if (safety_setup.gwm_op_cruise) {
-    SET_RX_CHECKS(gwm_op_cruise_rx_checks, ret);
+  if (safety_setup.gwm_mk4) {
+    SET_RX_CHECKS(gwm_mk4_rx_checks, ret);
   }
   return ret;
 }

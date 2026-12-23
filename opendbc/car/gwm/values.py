@@ -60,12 +60,10 @@ class CarControllerParams:
 
 class GwmSafetyFlags(IntFlag):
   LONG_CONTROL = 1
-  # MK4: controls arm on the DOWN detent of the stalk (0xC7), not on 0xA1
-  OP_CRUISE = 2
-  # MK4: STEER_CMD carries an angle, not a torque
-  ANGLE_CONTROL = 4
-  # with OP_CRUISE: a gentle DOWN released before the detent arms steering only
-  FLEX_ENGAGE = 8
+  # controls arm on the DOWN detent of the stalk (0xC7), not on 0xA1; STEER_CMD carries an angle, not a torque
+  MK4 = 2
+  # MK4: a gentle DOWN released before the detent arms steering only
+  FLEX_ENGAGE = 4
 
 
 @dataclass

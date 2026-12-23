@@ -145,8 +145,7 @@ class CarInterface(CarInterfaceBase):
       ret.steerLimitTimer = 1.0
       ret.steerActuatorDelay = 0.28
       ret.pcmCruise = False
-      ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.OP_CRUISE.value
-      ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.ANGLE_CONTROL.value
+      ret.safetyConfigs[-1].safetyParam |= GwmSafetyFlags.MK4.value
     else:
       ret.steerControlType = structs.CarParams.SteerControlType.torque
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)

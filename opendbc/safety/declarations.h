@@ -396,8 +396,7 @@ typedef struct {
   bool volkswagen_longitudinal;
   bool volkswagen_meb_alt_crc;
 
-  bool gwm_op_cruise;
-  bool gwm_angle_control;
+  bool gwm_mk4;
   bool gwm_longitudinal;
   bool gwm_flex_engage;
 } SafetySetup;

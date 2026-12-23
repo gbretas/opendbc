@@ -122,10 +122,10 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
     self.assertFalse(self.safety.get_controls_allowed())
 
   def test_config_per_flag(self):
-    # RX checks: 10 shared, + GEAR_STALK and GAS_PEDAL with OP_CRUISE (MK4). TX: 4 lateral msgs, + longitudinal,
+    # RX checks: 10 shared, + GEAR_STALK and GAS_PEDAL on the MK4. TX: 4 lateral msgs, + longitudinal,
     # ACC cluster and set-speed click with LONG_CONTROL (debug builds only; release panda builds never set it)
-    long, op, angle = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.OP_CRUISE, GwmSafetyFlags.ANGLE_CONTROL
-    for param, rx_len, tx_len in ((0, 10, 4), (long, 10, 7), (op | angle, 12, 4), (long | op | angle, 12, 7)):
+    long, mk4 = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.MK4
+    for param, rx_len, tx_len in ((0, 10, 4), (long, 10, 7), (mk4, 12, 4), (long | mk4, 12, 7)):
       self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
       cfg = self.safety.safety_a.setup.current_safety_config
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")
@@ -145,7 +145,7 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
       self.assertFalse(self.safety.get_controls_allowed())
 
   def test_brake_disarms_stock_cruise(self):
-    # MK3 (no OP_CRUISE): a stalk frame seen with the brake pressed drops the ACC main latch, so releasing the brake
+    # MK3: a stalk frame seen with the brake pressed drops the ACC main latch, so releasing the brake
     # does not leave cruise armed
     self._rx(self._pcm_status_msg(True))
     self.assertTrue(self.safety.get_acc_main_on())
@@ -226,12 +226,12 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
 class TestGwmOpCruiseSafety(common.SafetyTestBase):
   """MK4 owns its own cruise loop (pcmCruise=False): the panda arms controls on the DOWN detent of the
   stalk (msg 0xC7 GEAR_STALK, position 0x5A exactly), not the FURTHER_DOWN-only msg 161 bit47 that
-  the MK3 path uses. Cancel (msg 161), any stalk UP and the brake disarm. Uses the MK4 DBC + the OP_CRUISE flag."""
+  the MK3 path uses. Cancel (msg 161), any stalk UP and the brake disarm. Uses the MK4 DBC + flag."""
 
   TX_MSGS = None  # rx-only arm test; excludes this class from the cross-mode TX scan in common.py
   DBC = "gwm_haval_h6_mk4_generated"
   SAFETY_MODEL = CarParams.SafetyModel.gwm
-  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE
+  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
   def _gear_stalk_msg(self, detent):
     return self.packer.make_can_msg_safety("GEAR_STALK", 0, {"GEAR_STALK_POSITION": STALK_DETENT if detent else STALK_REST})
@@ -264,7 +264,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
       self.assertEqual(position == STALK_DETENT, self.safety.get_controls_allowed(), f"{position=:#x}")
 
   def test_further_down_161_does_not_engage(self):
-    # under op-cruise the legacy msg 161 bit47 (FURTHER_DOWN / AP_ENABLE) arm is disabled
+    # msg 161 bit47 (FURTHER_DOWN / AP_ENABLE) arms the MK3 only
     self.assertFalse(self.safety.get_controls_allowed())
     self._rx(self._stalk_msg(enable=1))
     self.assertFalse(self.safety.get_controls_allowed())
@@ -327,7 +327,7 @@ class TestGwmOpCruiseSafety(common.SafetyTestBase):
   def test_rearm_after_controls_dropped_without_cancel(self):
     # regression: controls_allowed can drop without a cancel press (heartbeat-engaged mismatch when
     # openpilot declines the gesture -- wrong gear or standstill -- an rx check failure, or relay
-    # malfunction). The old acc_main_on latch stayed set, so no later stalk press could ever re-arm; op-cruise now arms
+    # malfunction). The old acc_main_on latch stayed set, so no later stalk press could ever re-arm; it now arms
     # on each fresh detent edge instead.
     # Seen on the road: openpilot engaged for 1.4 s with controls_allowed=0.
     self._rx(self._gear_stalk_msg(True))
@@ -369,7 +369,7 @@ class TestGwmEngageModes(common.SafetyTestBase):
   TX_MSGS = None  # excluded from the cross-mode TX scan in common.py
   DBC = "gwm_haval_h6_mk4_generated"
   SAFETY_MODEL = CarParams.SafetyModel.gwm
-  BASE = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE | GwmSafetyFlags.ANGLE_CONTROL
+  BASE = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
   SAFETY_PARAM = BASE
 
   def _set_mode(self, flex):
@@ -412,7 +412,7 @@ class TestGwmEngageModes(common.SafetyTestBase):
     self._stalk(STALK_GENTLE)
     self._stalk()
 
-  def test_flex_only_with_op_cruise(self):
+  def test_flex_is_mk4_only(self):
     self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.FLEX_ENGAGE)
     self._gentle_pull()
     self.assertFalse(self.safety.get_controls_allowed())
@@ -577,7 +577,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
 
   DBC = "gwm_haval_h6_mk4_generated"
   SAFETY_MODEL = CarParams.SafetyModel.gwm
-  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE | GwmSafetyFlags.ANGLE_CONTROL
+  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
   def setUp(self):
     super().setUp()
@@ -869,7 +869,7 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
 
 class TestGwmMk4TxSafety(common.SafetyTest):
   """TX whitelist / forwarding / relay-malfunction checks under the full MK4 flag set
-  (LONG_CONTROL | OP_CRUISE | ANGLE_CONTROL). The whitelist and fwd config are flag-independent
+  (LONG_CONTROL | MK4). The whitelist and fwd config are flag-independent
   in gwm_init, but only this class proves the flags don't widen them; the cruise/steering
   semantics that DO change per flag are covered by the focused classes above."""
 
@@ -879,7 +879,7 @@ class TestGwmMk4TxSafety(common.SafetyTest):
   FWD_BLACKLISTED_ADDRS = {0: [0x147], 2: [0x12B, 0x143, 0x23D, 0x2AB]}
 
   SAFETY_MODEL = CarParams.SafetyModel.gwm
-  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.OP_CRUISE | GwmSafetyFlags.ANGLE_CONTROL
+  SAFETY_PARAM = GwmSafetyFlags.LONG_CONTROL | GwmSafetyFlags.MK4
 
   # attr-only tests from CarSafetyTest (this class skips the rest of that suite, which needs
   # the per-platform message builders and flag-dependent cruise semantics); the RX ones run on the 12-entry MK4 table
