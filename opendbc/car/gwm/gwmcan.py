@@ -175,7 +175,6 @@ def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torqu
     "A_RX_STEER_REQUESTED",
     "A_BYPASSME_1",
     "A_COUNTER",
-    "B_CRC_X61",
     "B_RX_DRIVER_TORQUE",
     "B_BYPASSME_1",
     "B_BYPASSME_2",
@@ -188,7 +187,6 @@ def create_wheel_touch(packer, CAN: CanBus, eps_stock_values, ea_simulated_torqu
     "B_RX_DRIVER_TORQUE": ea_simulated_torque,
   })
 
-  # B_CRC_X61: the packer's GWM checksum state fills it (opendbc/can/dbc.py)
   return packer.make_can_msg("RX_STEER_RELATED", CAN.camera, values)
 
 
@@ -210,7 +208,6 @@ def create_cancel_command(packer, CAN: CanBus, stock_values):
   """The steering column's frame to the camera, one counter step on, with the stalk's cancel as its only button."""
   values = {s: stock_values[s] for s in ("STEERING_ANGLE", "STEERING_DIRECTION", "STEERING_RATE", "RATE_DIRECTION")}
   values |= {"AP_CANCEL_COMMAND": 1, "COUNTER": next_counter(stock_values["COUNTER"])}
-  # the packer fills CRC_X2D (opendbc/can/dbc.py)
   return packer.make_can_msg("STEER_AND_AP_STALK", CAN.camera, values)
 
 
