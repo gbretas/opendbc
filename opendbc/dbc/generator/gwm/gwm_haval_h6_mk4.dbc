@@ -55,6 +55,7 @@ BO_ 299 STEER_CMD: 64 XXX
  SG_ MAC : 471|48@0+ (1,0) [0|281474976710655] "" XXX
 
 BO_ 311 BRAKE: 64 XXX
+ SG_ ACC_BRAKE_READY : 93|1@0+ (1,0) [0|1] "" XXX
  SG_ CRC3 : 199|8@0+ (1,0) [0|255] "" XXX
  SG_ BRAKE_PRESSURE : 207|13@0+ (1,0) [0|8191] "" XXX
  SG_ COUNTER3 : 251|4@0+ (1,0) [0|14] "" XXX
@@ -168,6 +169,7 @@ CM_ SG_ 299 COUNTER_2 "always equal to COUNTER_1";
 CM_ SG_ 299 STEER_REQUEST "steering wheel angle, left positive. The offset is where the wheel settles on the commanded angle, not the zero of the camera's own command (-778.4).";
 CM_ SG_ 299 EPS_LKAS_ANGLE_ENABLE "0x3F: the EPS follows STEER_REQUEST, 0x1F: idle";
 CM_ SG_ 299 EPS_LKAS_ANGLE_CFG "authority, 0x81 (0%) to 0xE5 (100%). The camera ramps up by 4 and down by 6 per frame; 0x81 while idle.";
+CM_ SG_ 311 ACC_BRAKE_READY "0 while the brake module takes no brake request from ACC_CMD: for some seconds after frames with a broken counter";
 CM_ SG_ 311 BRAKE_PRESSURE "unit unknown, 4184 is the highest seen";
 CM_ SG_ 323 CRC_0 "xor 0x26";
 CM_ SG_ 323 CRC_BRAKE "xor 0xEF";

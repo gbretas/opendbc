@@ -64,6 +64,7 @@ class CarState(CarStateBase):
     self.longitudinal_stock_values = {}
     self.hud_stock_values = {}
     self.eps_fault_frames = 0
+    self.acc_brake_seen = False
 
     # MK3 stalk
     self.prev_activation_lever_pulled = False
@@ -102,7 +103,7 @@ class CarState(CarStateBase):
     # the wheels alone, as the panda's vehicle_moving
     ret.standstill = abs(ret.vEgoRaw) < 1e-3
 
-    # 0 fault, 1 inactive, 2 available, 3 active
+    # 0 fault. The camera ending its own ACC (4 letting go, 1 inactive) is not one: openpilot goes on, only the driver ends it
     ret.accFaulted = cp_cam.vl["ACC"]["CRUISE_STATE_2"] == 0
     # not confirmed as the set speed with the stock ACC
     ret.cruiseState.speed = cp_cam.vl["ACC"]["ACC_SPEED_SELECTION"] * CV.KPH_TO_MS if self.CP.openpilotLongitudinalControl else -1
@@ -137,6 +138,10 @@ class CarState(CarStateBase):
       ret.steeringTorqueEps = ret.steeringTorque
       ret.steeringPressed = self.update_steering_pressed_mk4(ret)
       self.update_cruise_mk4(ret, cp)
+      # at 0 the car takes the ACC's gas but not its brake. Only once it was seen at 1: known from PHEV19 logs alone
+      acc_brake_ready = cp.vl["BRAKE"]["ACC_BRAKE_READY"] != 0
+      self.acc_brake_seen |= acc_brake_ready
+      ret.carFaultedNonCritical = self.acc_brake_seen and not acc_brake_ready
     else:
       ret.gasPressed = cp.vl["CAR_OVERALL_SIGNALS2"]["GAS_POSITION"] > 0
       ret.gearShifter = GEAR_MAP.get(int(cp.vl["CAR_OVERALL_SIGNALS"]["DRIVE_MODE"]), GearShifter.unknown)

@@ -17,7 +17,6 @@ MK4_GRAB_TORQUE = 80
 MK4_GRAB_HOLD_FRAMES = 150  # hands on for 1.5 s after the last grab
 MK4_ANGLE_TRACK_ERR = 3.0  # deg
 MK4_EPS_FAULT_FRAMES = 150
-MK4_ACC_OFF_FRAMES = 50  # the camera's ACC can start up to 0.25 s after openpilot
 
 # GAS_PEDAL, GEAR_STALK: the MK4 safety mode needs both, and no MK3 sends them
 MK4_ONLY_MSGS = frozenset({0xB5, 0xC7})
@@ -41,11 +40,9 @@ class CarInterface(CarInterfaceBase):
     super().__init__(CP)
     self.enabled = False
     self.lat_active = False
-    self.long_active = False
     self.mk4_eps_fault = False
     self.isEPSobeying = True
     self.steer_fault_temporary_counter = 0
-    self.acc_off_frames = 0
     self.recent_grab = 0
     self.last_desired_angle = 0.0
     self.distance_bars = 0
@@ -57,7 +54,6 @@ class CarInterface(CarInterfaceBase):
     CC = c
     self.enabled = CC.enabled
     self.lat_active = CC.latActive
-    self.long_active = CC.longActive
     hud_control = CC.hudControl
     self.distance_bars = hud_control.leadDistanceBars
     self.last_desired_angle = float(CC.actuators.steeringAngleDeg)
@@ -99,13 +95,6 @@ class CarInterface(CarInterfaceBase):
       # latched until disengage: the fault drops latActive, which zeroes the counter
       self.mk4_eps_fault = self.enabled and (self.mk4_eps_fault or refused)
       ret.steerFaultTemporary |= self.mk4_eps_fault
-
-      # With the camera's own ACC inactive, the car takes openpilot's gas but not its brake, unless it was already braking. At a
-      # long standstill the camera lets go too, but the car stays put and the ACC is back when openpilot pulls away.
-      acc_off = self.can_parsers[Bus.cam].vl["ACC"]["CRUISE_STATE_2"] == 1
-      not_braking = self.can_parsers[Bus.main].vl["BRAKE"]["BRAKE_PRESSURE"] == 0
-      self.acc_off_frames = self.acc_off_frames + 1 if self.long_active and acc_off and not_braking and not ret.standstill else 0
-      ret.accFaulted |= self.acc_off_frames > MK4_ACC_OFF_FRAMES
     else:
       fault = self.lat_active and not self.isEPSobeying
       self.steer_fault_temporary_counter = self.steer_fault_temporary_counter + 1 if fault else 0
