@@ -131,14 +131,19 @@ static void gwm_rx_hook(const CANPacket_t *msg) {
   }
   safety.brake_pressed = safety.gwm_brake || safety.gwm_gas_pedal_brake;
 
-  // EPS torque, for the MK3's torque limits
-  if (!safety_setup.gwm_mk4 && msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
-    int torque_meas_new = to_signed(GET_BYTES_BE(msg, 13, 2) & 0x7FFU, 11) + 548;
-    update_sample(&safety.torque_meas, torque_meas_new);
+  if (msg_matches(msg, GWM_RX_STEER_RELATED, GWM_MAIN_BUS)) {
+    if (safety_setup.gwm_mk4) {
+      // driver torque, 0.01 Nm
+      update_sample(&safety.torque_driver, to_signed((GET_BYTES_BE(msg, 9, 2) >> 4) & 0x7FFU, 11));
+    } else {
+      // EPS torque, for the MK3's torque limits
+      int torque_meas_new = to_signed(GET_BYTES_BE(msg, 13, 2) & 0x7FFU, 11) + 548;
+      update_sample(&safety.torque_meas, torque_meas_new);
 
-    // increase torque_meas by 1 to be conservative on rounding
-    safety.torque_meas.min--;
-    safety.torque_meas.max++;
+      // increase torque_meas by 1 to be conservative on rounding
+      safety.torque_meas.min--;
+      safety.torque_meas.max++;
+    }
   }
 
   // state machine to enter and exit controls for button enabling
@@ -254,7 +259,10 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
       // the vehicle model allows any angle and any step at parking speeds. openpilot steps 1 deg at most
       const bool jump = steer_control_enabled && (safety_max_limit_check(desired_angle, max_angle, -max_angle) ||
                                                   safety_max_limit_check(desired_angle, angle_last + 50, angle_last - 50));
-      violation = steer_angle_cmd_common_checks(violation || jump, desired_angle, steer_control_enabled, max_angle);
+      // the EPS holds the angle with no torque limit: a driver who keeps turning the wheel gets it. openpilot lets go of it
+      // before this (mk4_lat_latch)
+      const bool driver_turning = steer_control_enabled && ((safety.torque_driver.min > 220) || (safety.torque_driver.max < -220));
+      violation = steer_angle_cmd_common_checks(violation || jump || driver_turning, desired_angle, steer_control_enabled, max_angle);
       if (steer_control_enabled) {
         violation |= (angle_cfg < 0x81U) || (angle_cfg > 0xE5U);
       } else {
@@ -288,6 +296,15 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
     // brakes
     violation |= (gas_request || brake_request) && (!get_longitudinal_allowed() || safety.gwm_flex_lat_only);
     violation |= !brake_request && GET_BIT(msg, 101U);
+
+    // the MK4's powertrain drives or regenerates by these two fields, not by the request: only the pairs its camera sends
+    if (safety_setup.gwm_mk4 && (gas_request || brake_request)) {
+      uint32_t state = GET_BYTES_BE(msg, 29, 3) >> 4;
+      uint32_t state_2 = GET_BYTES_BE(msg, 10, 3) >> 6;
+      bool drive = (state == 0x80000U) && (state_2 == 0x1FFFEU);
+      bool regen = (state == 0U) && (state_2 == 0x1FFFCU);
+      violation |= !drive && !regen;
+    }
   }
 
   // the stalk to the camera: a cancel and no other button
@@ -307,6 +324,7 @@ static bool gwm_tx_hook(const CANPacket_t *msg) {
 #define GWM_COMMON_RX_CHECKS                                                                                                                                                  \
   {.msg = {{GWM_ADAS_ACTIVATION, GWM_MAIN_BUS, 8, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* cruise state, angle */                          \
   {.msg = {{GWM_SPEED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* speed */                                                  \
+  {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* EPS and driver torque */                       \
   {.msg = {{GWM_STEER_CMD, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* stock steering cmd */  \
   {.msg = {{GWM_CRUISE, GWM_CAMERA_BUS, 64, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* CRUISE_STATE, ACC */      \
   {.msg = {{GWM_LONG_CONTROL, GWM_CAMERA_BUS, 64, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* long control */     \
@@ -339,7 +357,6 @@ static safety_config gwm_init(uint16_t param) {
     GWM_COMMON_RX_CHECKS
     {.msg = {{GWM_GAS, GWM_MAIN_BUS, 64, 100U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // gas pedal
     {.msg = {{GWM_BRAKE, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // brake pedal
-    {.msg = {{GWM_RX_STEER_RELATED, GWM_MAIN_BUS, 64, 50U, .max_counter = 14U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // EPS torque
   };
 
   // the MK4's GWM_BRAKE has neither a CRC nor a counter

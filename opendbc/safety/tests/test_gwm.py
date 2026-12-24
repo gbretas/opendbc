@@ -6,8 +6,10 @@ import numpy as np
 
 from opendbc.can.dbc import DBC
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.gwm.gwmcan import GWM_MK4_RX_COUNTER, CanBus, create_longitudinal_command_mk4
 from opendbc.car.gwm.values import CAR, GwmSafetyFlags
 from opendbc.car.gwm.interface import CarInterface
+from opendbc.car.gwm.mk4_lat_latch import Mk4LatLatch
 from opendbc.car.lateral import AngleSteeringLimitsVM, get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.structs import CarParams
@@ -20,6 +22,8 @@ STALK_REST, STALK_GENTLE, STALK_DETENT, STALK_UP_GENTLE, STALK_UP_FURTHER = 0x0F
 MK4_BRAKES = (("BRAKE2", "PEDAL_BRAKE_PRESSED"), ("GAS_PEDAL", "BRAKE_PRESSED"))
 # BRAKE_OR_GAS_REQ (0x143 byte 9)
 REQ_IDLE, REQ_GAS, REQ_BRAKE, REQ_HOLD = 8, 12, 13, 25
+# BRAKE_GAS_STATE and BRAKE_GAS_STATE_2, MK4
+STATE_DRIVE, STATE_REGEN = (0x80000, 0x1FFFE), (0, 0x1FFFC)
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -54,8 +58,8 @@ def acc_cmd_values(gas=0, brake=0, request=None, released=0):
   return {"BRAKE_OR_GAS_REQ": request, "GAS_CMD": gas, "BRAKE_CMD": released - brake}
 
 
-def mk4_acc_cmd_values(gas=0, brake=0, request=None):
-  return acc_cmd_values(gas, brake, request, released=-41)
+def mk4_acc_cmd_values(gas=0, brake=0, request=None, state=STATE_REGEN):
+  return acc_cmd_values(gas, brake, request, released=-41) | {"BRAKE_GAS_STATE": state[0], "BRAKE_GAS_STATE_2": state[1]}
 
 
 def check_requests(test, gas_msg, values, standstill):
@@ -153,10 +157,10 @@ class TestGwmSafety(common.CarSafetyTest, common.MotorTorqueSteeringSafetyTest, 
           self.assertEqual(value == only, self._tx(msg), f"{byte=} {value=:#x}")
 
   def test_config_per_flag(self):
-    # RX checks: 6 shared, + 3 of each car's own. TX: 4 lateral msgs, + with LONG_CONTROL longitudinal,
+    # RX checks: 7 shared, + 2 of the MK3's own and 3 of the MK4's. TX: 4 lateral msgs, + with LONG_CONTROL longitudinal,
     # and on the MK4 the ACC cluster and the set-speed click
     long, mk4 = GwmSafetyFlags.LONG_CONTROL, GwmSafetyFlags.MK4
-    for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 5), (mk4, 9, 4), (long | mk4, 9, 7)):
+    for param, rx_len, tx_len in ((0, 9, 4), (long, 9, 5), (mk4, 10, 4), (long | mk4, 10, 7)):
       self.safety.set_safety_hooks(CarParams.SafetyModel.gwm, param)
       cfg = self.safety.safety_a.setup.current_safety_config
       self.assertEqual((rx_len, tx_len), (cfg.rx_checks_len, cfg.tx_msgs_len), f"{param=}")
@@ -636,8 +640,8 @@ class TestGwmEngageModes(common.SafetyTestBase):
       for i in range(frames):
         self.now += 10_000
         self.safety.set_timer(self.now)
-        for name, bus in (("STEER_AND_AP_STALK", 0), ("WHEEL_SPEEDS", 0), ("BRAKE2", 0), ("GEAR_STALK", 0), ("GAS_PEDAL", 0), ("STEER_CMD", 2),
-                          ("ACC_CMD", 2), ("ACC", 2), ("LATERAL_STATE", 2)):
+        for name, bus in (("STEER_AND_AP_STALK", 0), ("WHEEL_SPEEDS", 0), ("RX_STEER_RELATED", 0), ("BRAKE2", 0), ("GEAR_STALK", 0),
+                          ("GAS_PEDAL", 0), ("STEER_CMD", 2), ("ACC_CMD", 2), ("ACC", 2), ("LATERAL_STATE", 2)):
           values = {"WHEEL_SPEEDS": wheel_speeds(self.packer, 36.), "GEAR_STALK": {"GEAR_STALK_POSITION": STALK_REST}}.get(name, {})
           msg = self.packer.make_can_msg_safety(name, bus, values | ({"COUNTER": 3} if (name, wrong) == ("GAS_PEDAL", "counter") else {}))
           if (name, wrong) == ("GAS_PEDAL", "crc"):
@@ -936,8 +940,61 @@ class TestGwmMk4AngleSafety(common.AngleSteeringSafetyTest):
         self.assertTrue(self._tx(self._angle_cmd_msg(wheel, False)))
         self.assertEqual(ok, self._tx(self._angle_cmd_msg(command, True)))
 
-  def _acc_cmd_msg(self, gas=0, brake=0, request=None):
-    return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request))
+  def _driver_torque(self, *torques):
+    for torque in torques:
+      self._rx(self.packer.make_can_msg_safety("RX_STEER_RELATED", 0, {"B_RX_DRIVER_TORQUE": torque}))
+
+  def test_a_driver_who_keeps_turning_gets_the_wheel(self):
+    # over 2.2 Nm to one side in all of the last 6 samples, 0.12 s. Only the steering: idle frames and the ACC go on
+    self._reset_speed_measurement(10.)
+    self._reset_angle_measurement(3)
+    for sign in (-1, 1):
+      for torques, ok in (([221] * 6, False), ([1000] * 6, False), ([220] + [221] * 5, True), ([221] * 5 + [220], True), ([1000] * 5 + [-1000], True)):
+        with self.subTest(sign=sign, torques=torques):
+          self.assertTrue(self._tx(self._angle_cmd_msg(3, False)))
+          self._driver_torque(*(sign * t for t in torques))
+          self.assertEqual(ok, self._tx(self._angle_cmd_msg(3.2, True)))
+          # as after any blocked command, steering starts over from the wheel
+          self.assertEqual(32 if ok else 30, self.safety.safety_a.state.desired_angle_last)
+          self.assertTrue(self._tx(self._angle_cmd_msg(3, False)))
+          self.assertTrue(self._tx(self._acc_cmd_msg(100, 0)))
+
+  def test_openpilot_lets_go_of_the_wheel_before_the_panda_takes_it(self):
+    # random hands on the wheel into both, lane changes too: the panda never blocks what the latch still steers
+    steered = blocked = 0
+    for seed in range(20):
+      rng, latch = random.Random(seed), Mk4LatLatch()
+      for _ in range(60):
+        torque, lane_change = rng.choice((0, 90, 135, 175, 219, 220, 221, 300, 1000)) * rng.choice((-1, 1)), rng.choice((-1, 0, 1))
+        for _ in range(rng.randrange(1, 40)):
+          self._driver_torque(torque)
+          steer = [latch.update(True, torque, 0., 0., 72., lane_change) for _ in range(2)][-1]  # 100 Hz
+          ok = self._tx(self._angle_cmd_msg(0, True))
+          self.assertTrue(ok or not steer, f"{seed=} {torque=} {lane_change=}")
+          steered += steer
+          blocked += not ok
+    self.assertGreater(min(steered, blocked), 500)
+
+  def _acc_cmd_msg(self, gas=0, brake=0, request=None, state=STATE_REGEN):
+    return self.packer.make_can_msg_safety("ACC_CMD", 0, mk4_acc_cmd_values(gas, brake, request, state))
+
+  def test_drive_and_regeneration_only_as_the_camera_sends_them(self):
+    # a gas or brake request takes the two pairs of the camera and nothing else. Without one the camera's own fields pass
+    self._detent()
+    for state in itertools.product((0, 1, 0x7FFFF, 0x80000, 0x80001, 0xFFFFF), (0, 0x1FFFC, 0x1FFFD, 0x1FFFE, 0x1FFFF, 0x20000, 0x3FFFF)):
+      for gas, brake, request in ((100, 0, REQ_GAS), (0, 10, REQ_BRAKE), (0, 40, REQ_HOLD)):
+        self.assertEqual(state in (STATE_DRIVE, STATE_REGEN), self._tx(self._acc_cmd_msg(gas, brake, request, state)), f"{state=} {request=}")
+      self.assertTrue(self._tx(self._acc_cmd_msg(state=state)))
+
+  def test_every_gas_and_brake_of_openpilot_passes(self):
+    # from the hardest brake to full gas: no driving personality or planner can ask for more
+    self._detent()
+    CAN = CanBus(CarInterface.get_non_essential_params(CAR.GWM_HAVAL_H6_MK4))
+    camera = bytes(self.packer.make_can_msg("ACC_CMD", 2, mk4_acc_cmd_values())[1])
+    for accel in np.linspace(-1, 1, 401).tolist():
+      for regen, standstill, hold in itertools.product((False, True), repeat=3):
+        addr, dat, bus = create_longitudinal_command_mk4(CAN, camera, accel, True, standstill, regen, accel < 0, hold=hold)
+        self.assertTrue(self._tx(libsafety_py.make_CANPacket(addr, bus, dat)), f"{accel=} {regen=} {standstill=} {hold=}")
 
   def _brake(self, pressed):
     self._rx(self.packer.make_can_msg_safety("BRAKE2", 0, {"PEDAL_BRAKE_PRESSED": int(pressed)}))
@@ -1167,6 +1224,12 @@ class TestGwmMk4TxSafety(common.SafetyTest):
   test_rx_counter = common.CarSafetyTest.test_rx_counter
   test_rx_quality_flag = common.CarSafetyTest.test_rx_quality_flag
   test_rx_lagging = common.CarSafetyTest.test_rx_lagging
+
+  def test_carstate_watches_the_same_counters(self):
+    # openpilot takes no pull while one of them is unsettled, as the panda may have dropped the frame
+    cfg = self.safety.safety_a.setup.current_safety_config
+    checks = [cfg.rx_checks[i].msg[0] for i in range(cfg.rx_checks_len)]
+    self.assertEqual(GWM_MK4_RX_COUNTER, {m.addr for m in checks if not m.ignore_counter})
 
   def _click(self, byte2=0x10, other=0, bus=2):
     dat = bytearray(8)
